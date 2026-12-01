@@ -67,6 +67,12 @@ contract CfdClosePreview is CfdOrderPolicyEvaluatorBase {
         if (request.bounds.minPostSettlementBalanceAssets != 0) {
             revert IOrderRouterErrors.OrderRouter__SettlementFloorUnsupported();
         }
+        if (
+            request.bounds.minPostPositionEquityAssets != 0
+                || (request.bounds.maxPostLeverageBps != 0 && request.bounds.maxPostLeverageBps != type(uint32).max)
+        ) {
+            revert IOrderRouterErrors.OrderRouter__ClosePositionBoundsUnsupported();
+        }
         CfdEnginePlanTypes.RawSnapshot memory snapshot;
         CfdEnginePlanTypes.CloseDelta memory delta;
         {
