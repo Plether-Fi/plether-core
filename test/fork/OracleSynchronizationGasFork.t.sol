@@ -139,9 +139,12 @@ contract OracleSynchronizationGasForkTest is OracleSynchronizationScenarioBase {
     function test_RealPythGas_CaughtTargetFailure() public {
         SignedFixture memory f = _fixture("historicalA");
         _prepareScenario(f);
-        uint64 id = _commitScenarioOrder(SCENARIO_ALICE, false, CAP_PRICE + 1);
+        // CAP_PRICE is the highest feasible LONG open target admitted by CfdOrderAdmissionValidator,
+        // while the signed historicalA basket sits below it and fails slippage on execution.
+        uint64 id = _commitScenarioOrder(SCENARIO_ALICE, false, CAP_PRICE);
         _advanceScenario(f.executionTime);
         IPletherOracle.PriceSnapshot memory expected = _expectedHistorical(f, f.data);
+        assertLt(expected.price, CAP_PRICE, "signed fixture price must remain below target");
         ScenarioEvidence memory e = _newEvidence("caught_target_failure", f.data, 5, f.publishTimes);
         _expectHistoricalParse(f.commitTime, f.data, e.quoteWei);
         _expectStorageUpdates(f.data, e.quoteWei, 1);
