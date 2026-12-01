@@ -1093,51 +1093,57 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
 
         _fundTrader(TRADER, 10_001e6);
         _open(TRADER, CfdTypes.Side.SHORT, 100_000e18, 10_000e6, CAP_PRICE);
-        (,,, uint256 maxProfit,,,) = engine.positions(TRADER);
-        assertEq(maxProfit, 0, "cap-filled short has zero max-profit reserve");
+        {
+            (,,, uint256 maxProfit,,,) = engine.positions(TRADER);
+            assertEq(maxProfit, 0, "cap-filled short has zero max-profit reserve");
+        }
 
         uint256 redeemId = _requestJuniorRedeem(ALICE, aliceShares);
-        uint256 epochStart = pool.lpEpochStart(redeemId);
-        vm.warp(epochStart);
-        vm.roll(vm.getBlockNumber() + 1);
-        router.updateMarkPrice(_uniqueBasketData(CAP_PRICE, epochStart, epochStart - 1));
+        {
+            uint256 epochStart = pool.lpEpochStart(redeemId);
+            vm.warp(epochStart);
+            vm.roll(vm.getBlockNumber() + 1);
+            router.updateMarkPrice(_uniqueBasketData(CAP_PRICE, epochStart, epochStart - 1));
+        }
 
-        vm.prank(TRADER);
-        uint64 closeId = router.commitOrder(CfdTypes.Side.SHORT, 100_000e18, 0, 1, true);
-        uint256 commitTime = router.lifecycleBook().orderTiming(closeId).commitTimestamp;
-        uint256 pledge = clearinghouse.pnlPledgeAssets(TRADER);
-        uint256 dipPrice = 190_000_000;
+        {
+            vm.prank(TRADER);
+            uint64 closeId = router.commitOrder(CfdTypes.Side.SHORT, 100_000e18, 0, 1, true);
+            uint256 commitTime = router.lifecycleBook().orderTiming(closeId).commitTimestamp;
+            uint256 pledge = clearinghouse.pnlPledgeAssets(TRADER);
+            uint256 dipPrice = 190_000_000;
 
-        vm.warp(commitTime + 2);
-        vm.roll(vm.getBlockNumber() + 1);
+            vm.warp(commitTime + 2);
+            vm.roll(vm.getBlockNumber() + 1);
 
-        // Settle the LP epoch on the dip; this raises the oracle's historical floor to commitTime + 2.
-        router.settleLpEpoch(_uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
-        assertEq(pletherOracle.lastPoolReconcilePublishTime(), commitTime + 2);
-        assertEq(engine.terminalNavSnapshot().terminalLpPriceDeltaAssets, int256(pledge));
+            // Settle the LP epoch on the dip; this raises the oracle's historical floor to commitTime + 2.
+            router.settleLpEpoch(_uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
+            assertEq(pletherOracle.lastPoolReconcilePublishTime(), commitTime + 2);
+            assertEq(engine.terminalNavSnapshot().terminalLpPriceDeltaAssets, int256(pledge));
 
-        // Executing the pre-committed close on the older commitTime + 1 cap tick must be rejected as unavailable.
-        OrderV3Types.ExecutionResult memory olderCapAttempt =
-            router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 1, commitTime));
-        assertEq(uint8(olderCapAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
-        assertEq(uint8(olderCapAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
-        (uint256 sizeStillOpen,,,,,,) = engine.positions(TRADER);
-        assertEq(sizeStillOpen, 100_000e18, "older cap tick must not close the short");
+            // Executing the pre-committed close on the older commitTime + 1 cap tick must be rejected as unavailable.
+            OrderV3Types.ExecutionResult memory olderCapAttempt =
+                router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 1, commitTime));
+            assertEq(uint8(olderCapAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+            assertEq(uint8(olderCapAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+            (uint256 sizeStillOpen,,,,,,) = engine.positions(TRADER);
+            assertEq(sizeStillOpen, 100_000e18, "older cap tick must not close the short");
 
-        // Waiting for a later rebound tick also fails parsePriceFeedUpdatesUnique because prevPublishTime >= 102.
-        vm.warp(commitTime + 5);
-        vm.roll(vm.getBlockNumber() + 1);
-        OrderV3Types.ExecutionResult memory reboundAttempt =
-            router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 5, commitTime + 4));
-        assertEq(uint8(reboundAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
-        assertEq(uint8(reboundAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+            // Waiting for a later rebound tick also fails parsePriceFeedUpdatesUnique because prevPublishTime >= 102.
+            vm.warp(commitTime + 5);
+            vm.roll(vm.getBlockNumber() + 1);
+            OrderV3Types.ExecutionResult memory reboundAttempt =
+                router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 5, commitTime + 4));
+            assertEq(uint8(reboundAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+            assertEq(uint8(reboundAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
 
-        // Only the commitTime + 2 dip tick satisfies the unique floor, collecting the full pledge into the pool.
-        OrderV3Types.ExecutionResult memory dipClose =
-            router.executeOrder(closeId, _uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
-        assertEq(uint8(dipClose.status), uint8(OrderV3Types.LifecycleStatus.Executed));
-        (uint256 sizeAfter,,,,,,) = engine.positions(TRADER);
-        assertEq(sizeAfter, 0, "dip tick must execute the close");
+            // Only the commitTime + 2 dip tick satisfies the unique floor, collecting the full pledge into the pool.
+            OrderV3Types.ExecutionResult memory dipClose =
+                router.executeOrder(closeId, _uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
+            assertEq(uint8(dipClose.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            (uint256 sizeAfter,,,,,,) = engine.positions(TRADER);
+            assertEq(sizeAfter, 0, "dip tick must execute the close");
+        }
 
         vm.prank(ALICE);
         uint256 aliceOut = juniorVault.claimRedeem(redeemId, aliceShares, ALICE, ALICE);
