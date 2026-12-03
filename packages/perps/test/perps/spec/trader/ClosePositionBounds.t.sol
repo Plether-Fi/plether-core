@@ -101,9 +101,10 @@ contract ClosePositionBoundsTest is BasePerpTest {
         _setUpPosition(CfdTypes.Side.LONG);
         CfdClosePreview preview = new CfdClosePreview();
 
-        // Zero maxPostLeverageBps still reverts with OrderRouter__ZeroPostLeverageBound on both paths.
+        // Zero maxPostLeverageBps still reverts with OrderRouter__ZeroPostLeverageBound on both paths,
+        // even when minPostPositionEquityAssets is also nonzero.
         OrderV3Types.OrderRequest memory zeroLev =
-            _closeRequest(keccak256("zero-lev"), CfdTypes.Side.LONG, CLOSE_SIZE, 0, 0);
+            _closeRequest(keccak256("zero-lev"), CfdTypes.Side.LONG, CLOSE_SIZE, 100e6, 0);
         vm.expectRevert(IOrderRouterErrors.OrderRouter__ZeroPostLeverageBound.selector);
         vm.prank(TRADER);
         router.commitOrder(zeroLev);

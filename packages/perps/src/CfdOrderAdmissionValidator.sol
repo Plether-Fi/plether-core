@@ -112,11 +112,12 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         OrderValidationLib.ExecutionDomain memory domain
     ) private pure {
         OrderValidationLib.validateBaseCommit(request.sizeDelta, request.marginDelta, request.isClose);
+        // Defer to Router precedence for ZeroPostLeverageBound (0) and SettlementFloorUnsupported (positive floor).
         if (
             request.isClose && request.bounds.minPostSettlementBalanceAssets == 0
+                && request.bounds.maxPostLeverageBps != 0
                 && (request.bounds.minPostPositionEquityAssets != 0
-                    || (request.bounds.maxPostLeverageBps != 0
-                        && request.bounds.maxPostLeverageBps != type(uint32).max))
+                    || request.bounds.maxPostLeverageBps != type(uint32).max)
         ) {
             revert OrderRouter__ClosePositionBoundsUnsupported();
         }
