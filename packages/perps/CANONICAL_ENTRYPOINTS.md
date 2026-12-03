@@ -44,8 +44,10 @@ For autonomous trading-account and AI-agent integration, including bounded autho
   open is instead terminally invalidated by protocol policy and its remaining reservations are refunded to the
   trader's internal clearinghouse balance.
 - Requests include a nonzero client id and target, explicit financial bounds, `submitBy` and
-  `executionWindowSeconds`. A close has zero `marginDelta` and zero execution bounty. Fresh requests require nonzero
-  `maxPostLeverageBps` even when full-close post-position checks will be skipped. See
+  `executionWindowSeconds`. A close has zero `marginDelta` and zero execution bounty. Fresh close requests must set
+  `minPostPositionEquityAssets` to zero and `maxPostLeverageBps` to `type(uint32).max` (nonzero equity floors or finite
+  leverage ceilings revert as `OrderRouter__ClosePositionBoundsUnsupported`, while zero `maxPostLeverageBps` reverts as
+  `OrderRouter__ZeroPostLeverageBound`). See
   [Order timing](#order-timing) and [Trading-agent integration](WORKING_WITH_AI_AGENTS.md) for field-level rules.
 - A positive `minPostSettlementBalanceAssets` is supported only for an opening order on a flat account with no pending
   orders. It protects total internal settlement custody, including locked value. It is not a general close or
