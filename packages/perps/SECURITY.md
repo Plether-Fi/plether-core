@@ -92,7 +92,7 @@ size quantum.
 | Parameter | Contract | Guard |
 |-----------|----------|-------|
 | `EngineRiskConfig` (`riskParams`, `executionFeeBps`, `frozenCloseSpreadBps`, `settlementBufferBps`, `minOpenSlippageToleranceBps`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
-| `EngineCalendarConfig` (`fadDayTimestamps`, `fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
+| `EngineCalendarConfig` (`fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `EngineFreshnessConfig` (`fadMaxStaleness`, `engineMarkStalenessLimit`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `seniorRateBps` | `HousePool` | `onlyOwner`, 72-hour timelock |
 | `markStalenessLimit` | `HousePool` | `onlyOwner`, 72-hour timelock |
@@ -862,19 +862,15 @@ The protocol distinguishes two states around market closure:
 - `FAD window`: elevated margins and close-only risk policy while markets are still plausibly live,
 - `oracle frozen`: relaxed staleness and relaxed publish-ordering rules once feeds are genuinely offline.
 
-Governance overrides select UTC days. Each selected day keeps FAD active for its full UTC day, but adds frozen-oracle
-policy only from UTC midnight until that day's 17:00 New York boundary (exclusive), following US daylight-saving
-transitions. Recurring weekend freezing still applies, so a Friday override remains frozen through the weekend.
-Adjacent override days each use their own cutoff: outside recurring weekend freezing, the oracle unfreezes at each
-day's boundary and freezes again at the next overridden UTC midnight. Tomorrow's override and the configured runway
-extend FAD only.
-
-Governance can also configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
+Governance can configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
 `[startTime, endTime)`. The engine freezes pricing at the start and resumes live pricing at the end unless a
-weekend, day override, or another scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
+recurring weekend or another touching scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
 and stays active for 5 minutes after it ends. Fresh-price and publish-ordering requirements resume at reopening
-even while FAD remains active. Closures use the same timelocked replacement and configuration version as day
-overrides. Configure them from the basket feeds' published schedule. An absent or stale update does not start a freeze.
+even while FAD remains active. Configure closures from the basket feeds' published schedule; an absent or stale update
+does not start a freeze. `CfdEngineAdmin` decouples calendar and freshness safety via two hard invariants: no contiguous
+frozen window (touching closures merged with recurring weekends) may exceed `MAX_FROZEN_WINDOW` (4 days), and
+`fadMaxStaleness` must be at least `MIN_FAD_MAX_STALENESS` (5 days, default 5 days), guaranteeing at least 24 hours of
+pre-freeze mark headroom across any valid schedule (including Good Friday through Easter Monday).
 
 LP actions intentionally stay live across that split:
 

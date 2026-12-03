@@ -19,21 +19,13 @@ interface ICfdEnginePlanner {
         uint256 size
     ) external pure returns (CfdEnginePlanTypes.CloseCommitment memory effects);
 
-    /// @notice Classifies the recurring and governance-override market-calendar regimes.
+    /// @notice Classifies the recurring weekend market-calendar regimes.
     /// @dev The recurring schedule follows the 17:00 New York FX boundary and its US daylight-saving transitions.
-    ///      Overrides keep FAD active all day and add freezing only before that day's boundary. Recurring weekend
-    ///      freezing still applies; tomorrow's override and the runway affect FAD only.
     /// @param timestamp Unix timestamp to classify
-    /// @param todayOverride Whether the current UTC day is configured as a FAD calendar override
-    /// @param tomorrowOverride Whether the following UTC day is configured as a FAD calendar override
-    /// @param fadRunwaySeconds FAD look-ahead interval before an overridden following day
     /// @return fadWindow Whether FAD controls are active
     /// @return oracleFrozen Whether frozen-oracle policy is active
     function marketCalendarStatus(
-        uint256 timestamp,
-        bool todayOverride,
-        bool tomorrowOverride,
-        uint256 fadRunwaySeconds
+        uint256 timestamp
     ) external pure returns (bool fadWindow, bool oracleFrozen);
 
     /// @notice Projects a flat annual carry index from elapsed time and `baseCarryBps`.

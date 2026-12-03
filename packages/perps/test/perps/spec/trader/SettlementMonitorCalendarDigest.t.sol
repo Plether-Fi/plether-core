@@ -15,38 +15,43 @@ contract SettlementMonitorCalendarDigestTest is SettlementMonitorLensTestFixture
     function test_CalendarOnlyAddReplaceAndClearChangeConfigDigest() public {
         bytes32 initialDigest = monitorLens.observableConfigDigest();
         uint256 runway = engine.fadRunwaySeconds();
-        uint256 firstDay = (block.timestamp / 1 days) + 30;
-        uint256 secondDay = firstDay + 1;
+        uint64 firstStart = uint64(((block.timestamp / 1 days) + 30) * 1 days);
+        uint64 secondStart = firstStart + 1 days;
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](1);
-        config.fadDayTimestamps[0] = firstDay * 1 days;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] =
+            ICfdEngineAdminHost.MarketClosure({startTime: firstStart, endTime: firstStart + 21 hours});
 
         bytes32 addedDigest = _finalizeCalendarAndAssertConfigChanged(config, initialDigest);
-        assertTrue(engine.fadDayOverrides(firstDay));
+        assertEq(engine.marketClosureCount(), 1);
+        (uint64 activeStart,) = engine.marketClosures(0);
+        assertEq(activeStart, firstStart);
         assertEq(engine.fadRunwaySeconds(), runway);
 
-        config.fadDayTimestamps[0] = secondDay * 1 days;
+        config.marketClosures[0] =
+            ICfdEngineAdminHost.MarketClosure({startTime: secondStart, endTime: secondStart + 21 hours});
         bytes32 replacedDigest = _finalizeCalendarAndAssertConfigChanged(config, addedDigest);
-        assertFalse(engine.fadDayOverrides(firstDay));
-        assertTrue(engine.fadDayOverrides(secondDay));
+        assertEq(engine.marketClosureCount(), 1);
+        (activeStart,) = engine.marketClosures(0);
+        assertEq(activeStart, secondStart);
         assertEq(engine.fadRunwaySeconds(), runway);
 
-        config.fadDayTimestamps = new uint256[](0);
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](0);
         bytes32 clearedDigest = _finalizeCalendarAndAssertConfigChanged(config, replacedDigest);
-        assertFalse(engine.fadDayOverrides(firstDay));
-        assertFalse(engine.fadDayOverrides(secondDay));
+        assertEq(engine.marketClosureCount(), 0);
         assertEq(engine.fadRunwaySeconds(), runway);
         assertTrue(
-            clearedDigest != initialDigest, "a finalized revision remains observable after restoring the old days"
+            clearedDigest != initialDigest, "a finalized revision remains observable after restoring the old closures"
         );
     }
 
     function test_PendingCancelledAndPrematureCalendarChangesKeepConfigDigest() public {
         bytes32 originalDigest = monitorLens.observableConfigDigest();
         uint64 version = engineAdmin.activeConfigVersion();
+        uint64 start = uint64(block.timestamp + 30 days);
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](1);
-        config.fadDayTimestamps[0] = block.timestamp + 30 days;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] = ICfdEngineAdminHost.MarketClosure({startTime: start, endTime: start + 2 hours});
 
         engineAdmin.proposeCalendarConfig(config);
         _assertConfigDigest(originalDigest);
@@ -54,7 +59,8 @@ contract SettlementMonitorCalendarDigestTest is SettlementMonitorLensTestFixture
         engineAdmin.finalizeCalendarConfig();
         _assertConfigDigest(originalDigest);
 
-        config.fadDayTimestamps[0] += 1 days;
+        config.marketClosures[0].startTime += 1 days;
+        config.marketClosures[0].endTime += 1 days;
         engineAdmin.proposeCalendarConfig(config);
         _assertConfigDigest(originalDigest);
         engineAdmin.cancelCalendarConfig();
@@ -68,9 +74,10 @@ contract SettlementMonitorCalendarDigestTest is SettlementMonitorLensTestFixture
     function test_RevertingCalendarApplicationKeepsConfigDigest() public {
         bytes32 originalDigest = monitorLens.observableConfigDigest();
         uint64 version = engineAdmin.activeConfigVersion();
+        uint64 start = uint64(block.timestamp + 30 days);
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](1);
-        config.fadDayTimestamps[0] = block.timestamp + 30 days;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] = ICfdEngineAdminHost.MarketClosure({startTime: start, endTime: start + 2 hours});
         engineAdmin.proposeCalendarConfig(config);
         vm.warp(engineAdmin.calendarConfigActivationTime());
         vm.mockCallRevert(
@@ -85,7 +92,7 @@ contract SettlementMonitorCalendarDigestTest is SettlementMonitorLensTestFixture
         _assertConfigDigest(originalDigest);
         assertEq(engineAdmin.activeConfigVersion(), version);
         assertTrue(engineAdmin.calendarConfigActivationTime() != 0, "failed application must retain the proposal");
-        assertFalse(engine.fadDayOverrides(config.fadDayTimestamps[0] / 1 days));
+        assertEq(engine.marketClosureCount(), 0);
     }
 
     function test_UnreadableActiveConfigVersionFailsClosed() public {

@@ -204,8 +204,8 @@ interface ICfdEngine is ICfdEngineTypes {
 
     /// @notice Returns whether the engine calendar enables frozen-oracle policy.
     /// @dev The recurring interval follows Pyth FX hours from Friday 17:00 New York time through Sunday 16:59:59 New
-    ///      York time, including US daylight-saving transitions. UTC-day overrides add freezing only before that
-    ///      day's 17:00 New York boundary. Scheduled closures freeze from their start until their end (exclusive).
+    ///      York time, including US daylight-saving transitions. Scheduled closures freeze from their start until their
+    ///      end (exclusive).
     /// @return Whether frozen-oracle policy is active
     function isOracleFrozen() external view returns (bool);
 
@@ -251,13 +251,6 @@ interface ICfdEngine is ICfdEngineTypes {
     /// @notice True when a close or liquidation has latched degraded mode after revealing adjusted insolvency.
     /// @return Whether risk-increasing actions are disabled by the insolvency latch
     function degradedMode() external view returns (bool);
-
-    /// @notice Whether a given day number is an admin-configured FAD override
-    /// @param dayNumber Unix day number to inspect
-    /// @return Whether the day is configured as all-day FAD with freezing before its 17:00 New York boundary
-    function fadDayOverrides(
-        uint256 dayNumber
-    ) external view returns (bool);
 
     /// @notice High-level protocol lifecycle used by external status consumers.
     /// @dev Active requires mandatory dependency code, an unpaused Router, and HousePool risk availability.

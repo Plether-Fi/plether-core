@@ -277,7 +277,14 @@ contract PerpOracleBoundaryInvariantTest is BasePerpInvariantTest {
         if (dayOfWeek == 0 && secondOfDay < marketBoundary) {
             return true;
         }
-        return engine.fadDayOverrides(timestamp / 86_400) && secondOfDay < marketBoundary;
+        uint256 count = engine.marketClosureCount();
+        for (uint256 i; i < count; ++i) {
+            (uint64 start, uint64 end) = engine.marketClosures(i);
+            if (timestamp >= start && timestamp < end) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function _expectedFadWindow(
@@ -296,13 +303,18 @@ contract PerpOracleBoundaryInvariantTest is BasePerpInvariantTest {
         if (dayOfWeek == 0 && secondOfDay < marketBoundary + 5 minutes) {
             return true;
         }
-        if (engine.fadDayOverrides(dayIndex)) {
-            return true;
-        }
-
         uint256 runway = engine.fadRunwaySeconds();
-        uint256 secondsUntilTomorrow = 86_400 - secondOfDay;
-        return runway > 0 && secondsUntilTomorrow <= runway && engine.fadDayOverrides(dayIndex + 1);
+        uint256 count = engine.marketClosureCount();
+        for (uint256 i; i < count; ++i) {
+            (uint64 start, uint64 end) = engine.marketClosures(i);
+            if (timestamp >= start && timestamp < uint256(end) + 5 minutes) {
+                return true;
+            }
+            if (timestamp < start && uint256(start) - timestamp <= runway) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function _expectedMarketBoundary(

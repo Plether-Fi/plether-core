@@ -42,19 +42,20 @@ contract EngineCarrySettlementTest is CfdEngineTestBase {
 
     function test_WithdrawMargin_RejectsFrozenStaleMarkWithoutAccountingMutation() public {
         address trader = address(0xABC5);
-        _setFadMaxStaleness(1 hours);
+        _setFadMaxStaleness(5 days);
         _fundTrader(trader, 50_000e6);
         _open(trader, CfdTypes.Side.LONG, 200_000e18, 20_000e6, 1e8);
 
-        uint64 frozenMarkTime = uint64(SETUP_TIMESTAMP + 5 days + 2 hours);
-        vm.warp(frozenMarkTime);
-        assertTrue(engine.isOracleFrozen(), "The fixture must be inside a frozen oracle window");
+        uint64 frozenTime = uint64(SETUP_TIMESTAMP + 12 days + 4 hours);
+        uint64 markTime = uint64(frozenTime - 5 days);
+        vm.warp(markTime);
         vm.prank(address(router));
-        engine.updateMarkPrice(1e8, frozenMarkTime);
-        assertEq(engine.lastMarkTime(), frozenMarkTime);
-        assertEq(engine.fadMaxStaleness(), 1 hours);
-        vm.warp(uint256(frozenMarkTime) + 1 hours + 1);
-        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 1 hours + 1);
+        engine.updateMarkPrice(1e8, markTime);
+        assertEq(engine.lastMarkTime(), markTime);
+        assertEq(engine.fadMaxStaleness(), 5 days);
+        vm.warp(uint256(frozenTime) + 1);
+        assertTrue(engine.isOracleFrozen(), "The fixture must be inside a frozen oracle window");
+        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 5 days + 1);
 
         (uint256 positionSize,,,,,,) = engine.positions(trader);
         assertEq(positionSize, 200_000e18, "Withdrawal must exercise a surviving live position");
@@ -68,23 +69,24 @@ contract EngineCarrySettlementTest is CfdEngineTestBase {
 
     function test_HousePoolSnapshot_ReservesRoundedSettlementBufferAcrossFrozenMarkStaleness() public {
         _configureSnapshotBuffer();
-        _setFadMaxStaleness(1 hours);
+        _setFadMaxStaleness(5 days);
         _openSnapshotBufferPositions();
         // Two governance waits now pass the first Saturday; use the following frozen weekend.
-        uint64 frozenMarkTime = uint64(SETUP_TIMESTAMP + 12 days + 2 hours);
-        vm.warp(frozenMarkTime);
-        assertTrue(engine.isOracleFrozen(), "This boundary must use the frozen freshness policy");
+        uint64 frozenTime = uint64(SETUP_TIMESTAMP + 12 days + 4 hours);
+        uint64 markTime = uint64(frozenTime - 5 days);
+        vm.warp(markTime);
         vm.prank(address(router));
-        engine.updateMarkPrice(100_000_001, frozenMarkTime);
-        assertEq(engine.lastMarkTime(), frozenMarkTime);
-        assertEq(engine.fadMaxStaleness(), 1 hours);
+        engine.updateMarkPrice(100_000_001, markTime);
+        assertEq(engine.lastMarkTime(), markTime);
+        assertEq(engine.fadMaxStaleness(), 5 days);
 
-        vm.warp(uint256(frozenMarkTime) + 1 hours);
-        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 1 hours);
-        _assertSnapshotBufferAndFreshness(1 hours);
-        vm.warp(uint256(frozenMarkTime) + 1 hours + 1);
-        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 1 hours + 1);
-        _assertSnapshotBufferAndFreshness(1 hours);
+        vm.warp(frozenTime);
+        assertTrue(engine.isOracleFrozen(), "This boundary must use the frozen freshness policy");
+        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 5 days);
+        _assertSnapshotBufferAndFreshness(5 days);
+        vm.warp(uint256(frozenTime) + 1);
+        assertEq(vm.getBlockTimestamp() - engine.lastMarkTime(), 5 days + 1);
+        _assertSnapshotBufferAndFreshness(5 days);
     }
 
     function _configureSnapshotBuffer() internal {

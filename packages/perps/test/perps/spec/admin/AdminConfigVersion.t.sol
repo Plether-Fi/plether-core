@@ -123,7 +123,6 @@ contract AdminConfigVersionTest is Test {
         assertEq(engineAdmin.activeConfigVersion(), 3);
 
         ICfdEngineAdminHost.EngineCalendarConfig memory calendarConfig;
-        calendarConfig.fadDayTimestamps = new uint256[](0);
         calendarConfig.fadRunwaySeconds = 0;
         engineAdmin.proposeCalendarConfig(calendarConfig);
         _elapseTimelock();
@@ -131,7 +130,7 @@ contract AdminConfigVersionTest is Test {
         assertEq(engineAdmin.activeConfigVersion(), 4);
 
         ICfdEngineAdminHost.EngineFreshnessConfig memory freshnessConfig =
-            ICfdEngineAdminHost.EngineFreshnessConfig({fadMaxStaleness: 1, engineMarkStalenessLimit: 1});
+            ICfdEngineAdminHost.EngineFreshnessConfig({fadMaxStaleness: 5 days, engineMarkStalenessLimit: 1});
         engineAdmin.proposeFreshnessConfig(freshnessConfig);
         _elapseTimelock();
         engineAdmin.finalizeFreshnessConfig();

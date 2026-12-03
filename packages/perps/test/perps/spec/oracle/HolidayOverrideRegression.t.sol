@@ -78,7 +78,7 @@ contract HolidayOverrideRegressionTest is BasePerpTest {
 
     function test_HolidayReopen_RestoresSameBlockAndPostCommitPriceRequirements() public {
         _prepareHoliday(SUMMER_REOPEN, false);
-        vm.warp(SUMMER_REOPEN + 30 minutes);
+        vm.warp(SUMMER_REOPEN + 2 minutes);
         uint256 commitTime = vm.getBlockTimestamp();
         vm.prank(LONG_TRADER);
         uint64 closeId = router.commitOrder(CfdTypes.Side.LONG, SIZE, 0, 0, true);
@@ -168,8 +168,9 @@ contract HolidayOverrideRegressionTest is BasePerpTest {
     ) internal {
         uint256 dayStart = reopen / 1 days * 1 days;
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](1);
-        config.fadDayTimestamps[0] = dayStart + 12 hours;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] =
+            ICfdEngineAdminHost.MarketClosure({startTime: uint64(dayStart), endTime: uint64(reopen)});
         _setCalendarConfig(config);
 
         _liveOrder(LONG_TRADER, CfdTypes.Side.LONG, false, PRE_HOLIDAY_PRICE, dayStart - 12 hours);

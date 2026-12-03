@@ -232,17 +232,10 @@ interface ICfdEngineCore is ICfdEngineTypes {
     /// @return Engine live-mark age component in seconds
     function engineMarkStalenessLimit() external view returns (uint256);
 
-    /// @notice Returns whether a day number is configured as a FAD override.
-    /// @param dayNumber Unix day number to inspect
-    /// @return Whether the day is configured as all-day FAD with freezing before its 17:00 New York boundary
-    function fadDayOverrides(
-        uint256 dayNumber
-    ) external view returns (bool);
-
     /// @notice Returns whether the engine calendar enables frozen-oracle policy.
     /// @dev The recurring interval follows Pyth FX hours from Friday 17:00 New York time through Sunday 16:59:59 New
-    ///      York time, including US daylight-saving transitions. UTC-day overrides add freezing only before that
-    ///      day's 17:00 New York boundary. Scheduled closures freeze from their start until their end (exclusive).
+    ///      York time, including US daylight-saving transitions. Scheduled closures freeze from their start until their
+    ///      end (exclusive).
     /// @return Whether frozen-oracle policy is active
     function isOracleFrozen() external view returns (bool);
 
