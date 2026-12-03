@@ -944,8 +944,9 @@ Security consequences:
   and oracle-frozen policy.
 
 Ordinary LP entry remains asynchronous: assets are funded into request escrow, a complete pending Junior deposit is
-cancellable before maturity, and an accepted Senior deposit is a firm commitment. Senior refunds require epoch
-rejection, projected terminal wipe, Senior impairment, a Pool entry pause, or an explicit LP settlement hold. Shares are
+cancellable before maturity, and an accepted Senior deposit is a firm commitment. Refunds for matured Junior or
+committed Senior deposits require epoch rejection, projected terminal wipe, Senior impairment, a Pool entry pause,
+Engine degraded mode, or (for Senior) an explicit LP settlement hold. Shares are
 minted only after synchronized `HousePool` settlement fixes the batch price. ERC-4626 `deposit` and `mint` only claim
 already activated shares. The one-hour cooldown is timestamped at that successful activation, not at claim. A claim is
 therefore an administrative transfer that propagates the source activation timestamp with

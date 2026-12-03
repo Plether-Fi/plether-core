@@ -1391,6 +1391,8 @@ Allowed while degraded:
 - closes,
 - liquidations,
 - mark updates,
+- unencumbered free-cash trader withdrawals that satisfy the normal open-position health, freshness, carry, and VPI-reserve checks,
+- cancellation of unfinalized pending Junior and Senior LP deposit requests (releasing Senior reservations),
 - recapitalization,
 - owner action to clear the mode after solvency is genuinely restored.
 
@@ -1398,7 +1400,7 @@ Blocked while degraded:
 
 - new opens,
 - other risk-increasing modifications,
-- trader withdrawals while the account has a live position,
+- new LP deposit requests,
 - new LP epoch settlement, including redemption funding and deposit activation.
 
 Already-funded LP claims remain claimable from vault escrow; they no longer depend on pool withdrawal capacity.

@@ -63,13 +63,12 @@ contract WithdrawalFirewallMatrixTest is BasePerpTest {
         uint256 custodyBefore = settlementToken.balanceOf(address(clearinghouse));
         uint256 walletBefore = settlementToken.balanceOf(ACCOUNT);
         bytes32 curveBefore = terminalNavBook.curveHashOf(ACCOUNT);
-        bool blocked = hasPosition && (degraded || tooOld);
+        bool blocked = hasPosition && tooOld;
         if (blocked) {
-            vm.expectRevert(
-                degraded
-                    ? ICfdEngineTypes.CfdEngine__DegradedMode.selector
-                    : ICfdEngineTypes.CfdEngine__MarkPriceStale.selector
-            );
+            assertEq(engineAccountLens.getWithdrawableAssets(ACCOUNT), 0, "Stale mark must report zero withdrawable");
+            vm.expectRevert(ICfdEngineTypes.CfdEngine__MarkPriceStale.selector);
+        } else {
+            assertGe(engineAccountLens.getWithdrawableAssets(ACCOUNT), 1e6, "Healthy account must report withdrawable");
         }
         vm.prank(ACCOUNT);
         clearinghouse.withdraw(ACCOUNT, 1e6);

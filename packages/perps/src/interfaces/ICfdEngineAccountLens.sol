@@ -18,12 +18,11 @@ interface ICfdEngineAccountLens {
     ) external view returns (ICfdEngineTypes.AccountCollateralView memory viewData);
 
     /// @notice Returns a conservative upper bound on currently withdrawable settlement token under engine-side guards.
-    /// @dev Flat accounts return free settlement above any pending funded floor, without degraded-mode or freshness
-    ///      gates. For open
+    /// @dev Flat accounts return free settlement above any pending funded floor, without freshness gates. For open
     ///      positions the view projects carry from active margin first, then free settlement. Price health uses the
     ///      reduced pledge; any remainder uncovered by both sources blocks withdrawal. Claims cannot fund carry.
-    ///      The view also applies the stricter of initial and active maintenance margin, degraded mode, and cached-mark
-    ///      freshness. Because live withdrawal rejects equality at the collateral boundary, withdrawing the exact
+    ///      The view also applies the stricter of initial and active maintenance margin and cached-mark freshness.
+    ///      Because live withdrawal rejects equality at the collateral boundary, withdrawing the exact
     ///      reported headroom can still revert; callers should leave a small safety buffer.
     /// @param account Account to inspect
     /// @return withdrawableAssets Conservative withdrawal upper bound in settlement token
