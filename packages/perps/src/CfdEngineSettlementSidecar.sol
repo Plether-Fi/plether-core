@@ -92,9 +92,6 @@ contract CfdEngineSettlementSidecar is ICfdEngineSettlementSidecar {
             }
             return;
         }
-        if (engine.degradedMode()) {
-            revert ICfdEngineTypes.CfdEngine__DegradedMode();
-        }
         if (OrderSettlementFloorLib.pendingHeadOrderId(engine.orderRouter(), account) != 0) {
             revert ICfdEngineTypes.CfdEngine__WithdrawBlockedByOpenPosition();
         }

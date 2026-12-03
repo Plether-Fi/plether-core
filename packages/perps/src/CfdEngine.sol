@@ -772,7 +772,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     /// @notice Validates that a clearinghouse withdrawal leaves an open position sufficiently collateralized.
     /// @dev Callable only by the clearinghouse after its provisional balance debit. Flat accounts retain any pending
     ///      open's funded settlement minimum.
-    ///      Open positions require non-degraded mode and a fresh cached mark. Collectible carry is then realized, any
+    ///      Open positions require a fresh cached mark. Collectible carry is then realized, any
     ///      uncovered remainder blocks withdrawal. Negative lifetime VPI must remain fully reserve-backed, and price
     ///      equity must exceed the stricter of initial margin and the active maintenance/FAD requirement. Every
     ///      mutation rolls back if the enclosing withdrawal fails.
