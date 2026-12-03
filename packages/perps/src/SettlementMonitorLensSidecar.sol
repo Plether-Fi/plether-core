@@ -492,7 +492,7 @@ contract SettlementMonitorLensSidecar {
     }
 
     /// @dev Checks that the bound planner supports the expected carry-index and market-calendar operations. Equal carry
-    ///      timestamps preserve the stored index; a same-day override must activate both calendar flags.
+    ///      timestamps preserve the stored index; a Saturday timestamp must activate both calendar flags.
     function _plannerBindingStatus() internal view returns (uint256 status) {
         (bool plannerOk, address planner) = _readAddress(address(ENGINE), bytes4(keccak256("planner()")));
         if (!plannerOk) {
@@ -511,7 +511,7 @@ contract SettlementMonitorLensSidecar {
         address planner
     ) internal view returns (bool valid) {
         bytes4 carrySelector = bytes4(keccak256("computeCurrentCarryIndex(uint256,uint64,uint256,uint256)"));
-        bytes4 calendarSelector = bytes4(keccak256("marketCalendarStatus(uint256,bool,bool,uint256)"));
+        bytes4 calendarSelector = bytes4(keccak256("marketCalendarStatus(uint256)"));
         assembly ("memory-safe") {
             let input := mload(0x40)
             mstore(input, carrySelector)
@@ -522,12 +522,10 @@ contract SettlementMonitorLensSidecar {
             valid := staticcall(STATIC_READ_GAS, planner, input, 132, input, 32)
             valid := and(valid, and(eq(returndatasize(), 32), eq(mload(input), 7)))
             if valid {
+                // Saturday 1970-01-03 00:00 UTC (2 days) must always classify as (fadWindow=true, oracleFrozen=true).
                 mstore(input, calendarSelector)
-                mstore(add(input, 4), 0)
-                mstore(add(input, 36), 1)
-                mstore(add(input, 68), 0)
-                mstore(add(input, 100), 0)
-                valid := staticcall(STATIC_READ_GAS, planner, input, 132, input, 64)
+                mstore(add(input, 4), 172800)
+                valid := staticcall(STATIC_READ_GAS, planner, input, 36, input, 64)
                 valid := and(
                     valid,
                     and(eq(returndatasize(), 64), and(eq(mload(input), 1), eq(mload(add(input, 32)), 1)))

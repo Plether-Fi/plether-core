@@ -937,8 +937,10 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
         uint256 boundarySecond
     ) internal {
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](1);
-        config.fadDayTimestamps[0] = holidayStart + 12 hours;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] = ICfdEngineAdminHost.MarketClosure({
+            startTime: uint64(holidayStart), endTime: uint64(holidayStart + boundarySecond)
+        });
         _setCalendarConfig(config);
 
         vm.warp(holidayStart - 1 days + 12 hours);
