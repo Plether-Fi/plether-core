@@ -1129,7 +1129,8 @@ runs from 10 minutes before Friday's 17:00 New York boundary until 5 minutes
 after Sunday's 17:00 boundary, with US daylight-saving rules applied on-chain.
 Only the intervening closure interval uses frozen-oracle policy; the shoulders
 remain live but close-only. The reference FAD maintenance margin is 3%.
-Governance may also configure all-day UTC holiday overrides and their runway.
+Governance may also configure scheduled market-closure intervals and their FAD runway (bounded to at most 4 contiguous
+frozen days, strictly inside the 5-day minimum frozen staleness limit).
 
 ### 6.4 Keeper economics and queue liveness
 

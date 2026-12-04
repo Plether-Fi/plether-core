@@ -23,16 +23,13 @@ contract CfdEnginePlanner is ICfdEnginePlanner {
         effects = CloseCommitmentLib.project(snapshot, size);
     }
 
-    /// @notice Classifies the recurring and governance-override market-calendar regimes.
+    /// @notice Classifies the recurring weekend market-calendar regimes.
     /// @dev Keeps the New York daylight-saving calculation in this stateless sidecar so the canonical engine remains
     ///      below the EIP-170 runtime bytecode limit. All inputs are supplied by the engine from canonical state.
     function marketCalendarStatus(
-        uint256 timestamp,
-        bool todayOverride,
-        bool tomorrowOverride,
-        uint256 fadRunwaySeconds
+        uint256 timestamp
     ) external pure returns (bool fadWindow, bool oracleFrozen) {
-        return MarketCalendarLib.marketStatus(timestamp, todayOverride, tomorrowOverride, fadRunwaySeconds);
+        return MarketCalendarLib.marketStatus(timestamp);
     }
 
     /// @inheritdoc ICfdEnginePlanner

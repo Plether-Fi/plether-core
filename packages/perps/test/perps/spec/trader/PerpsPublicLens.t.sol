@@ -434,8 +434,9 @@ contract PerpsPublicLensTest is BasePerpTest {
         vm.warp(SATURDAY_NOON);
         assertTrue(engine.isOracleFrozen(), "setup should be inside a frozen-oracle window");
 
+        uint64 stalePublishTime = uint64(uint256(SATURDAY_NOON) - engine.fadMaxStaleness() - 1);
         vm.prank(address(router));
-        engine.updateMarkPrice(1e8, uint64(SATURDAY_NOON - 4 days));
+        engine.updateMarkPrice(1e8, stalePublishTime);
 
         PerpsViewTypes.LpStatusView memory viewData = publicLens.getLpStatus();
         assertFalse(pool.getPoolLiquidityView().markFresh, "setup should make the frozen mark stale");
