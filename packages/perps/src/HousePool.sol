@@ -1902,15 +1902,18 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             uint256 freshAssets
         )
     {
-        uint256 totalPending = _pendingClaimantBucketAssets(claimantBuckets);
-        uint256 freshBeforeDebit = Math.min(freshlyQueuedClaimantAssets, totalPending);
-        uint256 distributableToClaims =
-            reconcileSnapshot.distributable > unassignedAssets ? reconcileSnapshot.distributable - unassignedAssets : 0;
-        // Claim settlement leaves net distributable unchanged; keep fresh claimant inflows still backed by
-        // distributable from being stripped into ordinary revenue before their first reconcile.
-        uint256 maxClaimDebit = totalPending - Math.min(freshBeforeDebit, distributableToClaims);
-        uint256 claimDebit = markValid ? Math.min(pendingClaimantPayoutDebitAssets, maxClaimDebit) : 0;
-        claimantBuckets = HousePoolPendingPreviewLib.capClaimantBuckets(claimantBuckets, totalPending - claimDebit);
+        uint256 distributableToClaims = reconcileSnapshot.distributable > unassignedAssets
+            ? reconcileSnapshot.distributable - unassignedAssets
+            : 0;
+        {
+            uint256 totalPending = _pendingClaimantBucketAssets(claimantBuckets);
+            uint256 freshBeforeDebit = Math.min(freshlyQueuedClaimantAssets, totalPending);
+            // Claim settlement leaves net distributable unchanged; keep fresh claimant inflows still backed by
+            // distributable from being stripped into ordinary revenue before their first reconcile.
+            uint256 maxClaimDebit = totalPending - Math.min(freshBeforeDebit, distributableToClaims);
+            uint256 claimDebit = markValid ? Math.min(pendingClaimantPayoutDebitAssets, maxClaimDebit) : 0;
+            claimantBuckets = HousePoolPendingPreviewLib.capClaimantBuckets(claimantBuckets, totalPending - claimDebit);
+        }
         (claimantBuckets.revenueAssets,,) = REDEMPTION_MATH_SIDECAR.capPendingClaimantBuckets(
             accountingSnapshot.physicalAssets,
             accountingSnapshot.terminalLpPriceDeltaAssets,

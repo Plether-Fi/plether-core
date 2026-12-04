@@ -352,33 +352,37 @@ contract RecapitalizationFavorableMarkTest is BasePerpTest {
             );
 
         // Conservation at favorable mark.
-        uint256 expectedMarkedTotal =
-            favorableDistributable > unassignedBefore ? favorableDistributable : unassignedBefore;
-        assertEq(
-            markedState.waterfall.seniorPrincipal + markedState.waterfall.juniorPrincipal
-                + markedState.unassignedAssets,
-            expectedMarkedTotal,
-            "conservation at favorable mark"
-        );
+        {
+            uint256 expectedMarkedTotal =
+                favorableDistributable > unassignedBefore ? favorableDistributable : unassignedBefore;
+            assertEq(
+                markedState.waterfall.seniorPrincipal + markedState.waterfall.juniorPrincipal
+                    + markedState.unassignedAssets,
+                expectedMarkedTotal,
+                "conservation at favorable mark"
+            );
+        }
 
         // Idempotency at favorable mark.
-        HousePoolPendingPreviewLib.PendingAccountingState memory markedRepeat =
-            housePoolRedemptionMathSidecar.previewPendingAccountingState(
-                markedState,
-                HousePoolAccountingLib.ReconcileSnapshot({distributable: favorableDistributable, deficit: 0}),
-                zeroBuckets,
-                0,
-                int256(favorableMark),
-                800,
-                0,
-                true
+        {
+            HousePoolPendingPreviewLib.PendingAccountingState memory markedRepeat =
+                housePoolRedemptionMathSidecar.previewPendingAccountingState(
+                    markedState,
+                    HousePoolAccountingLib.ReconcileSnapshot({distributable: favorableDistributable, deficit: 0}),
+                    zeroBuckets,
+                    0,
+                    int256(favorableMark),
+                    800,
+                    0,
+                    true
+                );
+            assertEq(markedRepeat.waterfall.seniorPrincipal, markedState.waterfall.seniorPrincipal, "idempotent senior");
+            assertEq(markedRepeat.waterfall.juniorPrincipal, markedState.waterfall.juniorPrincipal, "idempotent junior");
+            assertEq(
+                markedRepeat.waterfall.seniorHighWaterMark, markedState.waterfall.seniorHighWaterMark, "idempotent hwm"
             );
-        assertEq(markedRepeat.waterfall.seniorPrincipal, markedState.waterfall.seniorPrincipal, "idempotent senior");
-        assertEq(markedRepeat.waterfall.juniorPrincipal, markedState.waterfall.juniorPrincipal, "idempotent junior");
-        assertEq(
-            markedRepeat.waterfall.seniorHighWaterMark, markedState.waterfall.seniorHighWaterMark, "idempotent hwm"
-        );
-        assertEq(markedRepeat.unassignedAssets, markedState.unassignedAssets, "idempotent unassigned");
+            assertEq(markedRepeat.unassignedAssets, markedState.unassignedAssets, "idempotent unassigned");
+        }
 
         // Reversal back to flat mark must match settling at flat mark from the start.
         HousePoolPendingPreviewLib.PendingAccountingState memory reversedState =
