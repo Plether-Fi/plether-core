@@ -192,7 +192,7 @@ contract PendingRecapWithdrawalFreezeTest is HousePoolTestBase {
         assertEq(pool.getFreeAssets(), 0, "post-reconcile free cash matches pre-reconcile re-reserved cash");
     }
 
-    /// @dev A positive-VPI-deferred residual must not double-reserve free cash or settlement free cash,
+    /// @dev A positive-VPI-deferred residual must not double-reserve LP withdrawal free cash,
     ///      and must immediately re-reserve if positive VPI clears before the next reconcile.
     function test_PositiveVpiDeferredRecapDoesNotDoubleReserveAndReReservesWhenVpiClears() public {
         _wipePool();
@@ -283,7 +283,7 @@ contract PendingRecapWithdrawalFreezeTest is HousePoolTestBase {
 
         _open(trader, CfdTypes.Side.LONG, size, 1000e6, 1e8);
 
-        // Wipe and leave a claim-deferred recapitalization residual with positive LP free cash for Senior.
+        // Wipe and leave a claim-deferred recapitalization residual while the position is still open.
         _wipePool();
         uint256 claim = 30_000e6;
         _setTotalTraderClaim(claim);
@@ -291,22 +291,37 @@ contract PendingRecapWithdrawalFreezeTest is HousePoolTestBase {
         _recapitalize(claim + hwm);
         _reconcile();
         assertEq(pool.pendingRecapitalizationAssets(), claim);
-        assertEq(pool.getFreeAssets(), hwm, "LP withdrawal free cash exposes restored Senior principal");
         assertEq(pool.getSettlementFreeAssets(), 0, "settlement fee-top-up cash stays conservative with pending recap");
 
         ICfdEngineTypes.ClosePreview memory preview = engineLens.previewClose(trader, size, closePrice);
         assertTrue(preview.valid, "close must remain valid");
         assertEq(preview.realizedPnlAssets, int256(8e6), "setup creates 8e6 fee-offset gain");
+        uint256 expectedDirectFee = preview.executionFeeAssets > 8e6 ? preview.executionFeeAssets - 8e6 : 0;
+        uint256 expectedTraderPayout = 8e6 > preview.executionFeeAssets ? 8e6 - preview.executionFeeAssets : 0;
         uint256 treasuryBefore = clearinghouse.balanceAssets(engine.protocolTreasury());
         uint256 poolBefore = pool.totalAssets();
         _close(trader, CfdTypes.Side.LONG, size, closePrice);
         uint256 treasuryDelta = clearinghouse.balanceAssets(engine.protocolTreasury()) - treasuryBefore;
         assertEq(
             treasuryDelta,
-            preview.executionFeeAssets > 8e6 ? preview.executionFeeAssets - 8e6 : 0,
+            expectedDirectFee,
             "conservative settlement reserve forgoes pool-funded fee top-up consistently with preview"
         );
-        assertEq(pool.totalAssets(), poolBefore, "pool cash is preserved when fee top-up is conservatively forgone");
+        assertEq(
+            poolBefore - pool.totalAssets(),
+            expectedTraderPayout,
+            "pool pays only the net trader profit when fee top-up is conservatively forgone"
+        );
+        assertEq(
+            pool.getFreeAssets(),
+            hwm - expectedTraderPayout,
+            "post-close LP withdrawal free cash exposes remaining restored Senior principal"
+        );
+        assertEq(
+            pool.getSettlementFreeAssets(),
+            0,
+            "post-close settlement fee-top-up cash remains conservative while pending recap exists"
+        );
     }
 
     /// @dev Fuzzes non-overlapping reserve safety across claims, positive VPI, adverse mark, unassigned, fresh, and
