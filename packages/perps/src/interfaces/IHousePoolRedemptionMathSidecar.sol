@@ -16,6 +16,8 @@ interface IHousePoolRedemptionMathSidecar {
         HousePoolPendingPreviewLib.PendingAccountingState calldata state,
         HousePoolAccountingLib.ReconcileSnapshot calldata snapshot,
         HousePoolPendingPreviewLib.ClaimantPendingBuckets calldata settleableClaimantBuckets,
+        uint256 freshClaimantAssets,
+        int256 terminalLpPriceDeltaAssets,
         uint256 seniorRateBps,
         uint256 couponElapsed,
         bool markFresh

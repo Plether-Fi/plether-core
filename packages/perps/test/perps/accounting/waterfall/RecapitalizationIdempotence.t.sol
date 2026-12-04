@@ -119,27 +119,29 @@ contract RecapitalizationIdempotenceTest is HousePoolTestBase {
     /// @dev accounting; source: ACCOUNTING_SPEC.md#ownership-routing-for-pool-inflows.
     function test_CollectibleReceivableKeepsFreshRecapAfterCashPayout() public {
         settlementToken.burn(address(pool), 500e6);
-        _recordInflow(IHousePool.ClaimantInflowKind.Recapitalization, 500e6);
+        _recordInflow(IHousePool.ClaimantInflowKind.Recapitalization, 1500e6);
         vm.prank(address(engine));
-        pool.payOut(address(0xCA11), 1700e6);
+        pool.payOut(address(0xCA11), 2700e6);
         assertEq(pool.totalAssets(), 300e6);
-        assertEq(pool.pendingRecapitalizationAssets(), 500e6, "physical cash alone cannot retire the recap");
+        assertEq(pool.pendingRecapitalizationAssets(), 1500e6, "physical cash alone cannot retire the recap");
 
         HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot =
             pool.ENGINE_PROTOCOL_LENS().getHousePoolInputSnapshot(pool.markStalenessLimit());
-        snapshot.terminalLpPriceDeltaAssets = int256(2000e6);
+        snapshot.terminalLpPriceDeltaAssets = int256(3000e6);
         vm.mockCall(
             address(pool.ENGINE_PROTOCOL_LENS()),
             abi.encodeWithSignature("getHousePoolInputSnapshot(uint256)", pool.markStalenessLimit()),
             abi.encode(snapshot)
         );
+        // Realized cash (300e6) leaves Senior fully impaired before the receivable, so the first 1000e6 of the
+        // receivable-backed recap restores Senior and the 500e6 surplus above Senior HWM stays owner owned.
         (uint256 previewSenior, uint256 previewJunior,,) = pool.getPendingTrancheState();
         assertEq(previewSenior, 1000e6);
-        assertEq(previewJunior, 800e6, "receivable backs full fresh owner recap in preview");
+        assertEq(previewJunior, 1800e6, "receivable backs full fresh owner recap in preview");
         _reconcile();
         assertEq(pool.seniorPrincipal(), previewSenior);
         assertEq(pool.juniorPrincipal(), previewJunior);
-        assertEq(pool.unassignedAssets(), 500e6, "full recap remains owner owned");
+        assertEq(pool.unassignedAssets(), 500e6, "recap surplus above Senior HWM remains owner owned");
         assertEq(pool.pendingRecapitalizationAssets(), 0);
     }
 
