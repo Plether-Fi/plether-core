@@ -324,6 +324,16 @@ contract PendingRecapWithdrawalFreezeTest is HousePoolTestBase {
         );
     }
 
+    struct FuzzReserveCase {
+        uint256 cash;
+        uint256 claim;
+        uint256 posVpi;
+        uint256 maxLiability;
+        uint256 adverseMark;
+        uint256 freshRecap;
+        uint256 deferredRecap;
+    }
+
     /// @dev Fuzzes non-overlapping reserve safety across claims, positive VPI, adverse mark, unassigned, fresh, and
     ///      deferred pending buckets.
     function testFuzz_DeferredResidualNeverDoubleReservesOrExposesProtectedCash(
@@ -335,53 +345,62 @@ contract PendingRecapWithdrawalFreezeTest is HousePoolTestBase {
         uint256 freshRecap,
         uint256 deferredRecap
     ) public {
-        claim = bound(claim, 0, 50_000e6);
-        posVpi = bound(posVpi, 0, 50_000e6);
-        maxLiability = bound(maxLiability, 0, 50_000e6);
-        adverseMark = bound(adverseMark, 0, maxLiability);
-        freshRecap = bound(freshRecap, 0, 50_000e6);
-        deferredRecap = bound(deferredRecap, 0, 50_000e6);
-        cash = bound(cash, 0, 300_000e6);
+        uint256 boundedMaxLiability = bound(maxLiability, 0, 50_000e6);
+        _assertFuzzReserveCase(
+            FuzzReserveCase({
+                cash: bound(cash, 0, 300_000e6),
+                claim: bound(claim, 0, 50_000e6),
+                posVpi: bound(posVpi, 0, 50_000e6),
+                maxLiability: boundedMaxLiability,
+                adverseMark: bound(adverseMark, 0, boundedMaxLiability),
+                freshRecap: bound(freshRecap, 0, 50_000e6),
+                deferredRecap: bound(deferredRecap, 0, 50_000e6)
+            })
+        );
+    }
 
+    function _assertFuzzReserveCase(
+        FuzzReserveCase memory c
+    ) private {
         // Establish a real deferred residual via wipe + recap + reconcile behind synthetic claim.
         _wipePool();
         uint256 hwm = pool.seniorHighWaterMark();
-        if (deferredRecap > 0) {
-            _setTotalTraderClaim(deferredRecap);
-            _recapitalize(deferredRecap + hwm);
+        if (c.deferredRecap > 0) {
+            _setTotalTraderClaim(c.deferredRecap);
+            _recapitalize(c.deferredRecap + hwm);
             _reconcile();
-            assertEq(pool.pendingRecapitalizationAssets(), deferredRecap);
+            assertEq(pool.pendingRecapitalizationAssets(), c.deferredRecap);
             assertEq(pool.unassignedAssets(), 0);
         }
-        if (freshRecap > 0) {
-            _recapitalize(freshRecap);
+        if (c.freshRecap > 0) {
+            _recapitalize(c.freshRecap);
         }
 
         // Mock an arbitrary snapshot with independent liabilities and physical cash.
         HousePoolEngineViewTypes.HousePoolInputSnapshot memory snap;
-        snap.physicalAssets = cash;
-        snap.netPhysicalAssets = cash;
-        snap.maxLiabilityAssets = maxLiability;
-        snap.traderClaimBalanceAssets = claim;
-        snap.totalPositiveVpiAccruedAssets = posVpi;
-        snap.terminalLpPriceDeltaAssets = -int256(adverseMark);
+        snap.physicalAssets = c.cash;
+        snap.netPhysicalAssets = c.cash;
+        snap.maxLiabilityAssets = c.maxLiability;
+        snap.traderClaimBalanceAssets = c.claim;
+        snap.totalPositiveVpiAccruedAssets = c.posVpi;
+        snap.terminalLpPriceDeltaAssets = -int256(c.adverseMark);
         vm.mockCall(
             address(pool.ENGINE_PROTOCOL_LENS()),
             abi.encodeWithSignature("getHousePoolInputSnapshot(uint256)", pool.markStalenessLimit()),
             abi.encode(snap)
         );
 
-        uint256 baseReserved = maxLiability + claim + posVpi;
-        uint256 overlap = claim + posVpi + adverseMark;
-        uint256 nonOverlappingDeferred = deferredRecap > overlap ? deferredRecap - overlap : 0;
-        uint256 expectedReserved = baseReserved + freshRecap + nonOverlappingDeferred;
-        uint256 expectedFree = cash > expectedReserved ? cash - expectedReserved : 0;
+        uint256 baseReserved = c.maxLiability + c.claim + c.posVpi;
+        uint256 overlap = c.claim + c.posVpi + c.adverseMark;
+        uint256 nonOverlappingDeferred = c.deferredRecap > overlap ? c.deferredRecap - overlap : 0;
+        uint256 expectedReserved = baseReserved + c.freshRecap + nonOverlappingDeferred;
+        uint256 expectedFree = c.cash > expectedReserved ? c.cash - expectedReserved : 0;
 
         uint256 actualFree = pool.getFreeAssets();
         assertEq(actualFree, expectedFree, "free assets must reserve base + fresh + non-overlapping deferred only");
 
         // Safety: free cash can never exceed cash above baseReserved + freshRecap.
-        uint256 maxSafeCash = cash > baseReserved + freshRecap ? cash - (baseReserved + freshRecap) : 0;
+        uint256 maxSafeCash = c.cash > baseReserved + c.freshRecap ? c.cash - (baseReserved + c.freshRecap) : 0;
         assertLe(actualFree, maxSafeCash, "free assets must never spend base liabilities or fresh recap");
     }
 
