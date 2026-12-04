@@ -373,15 +373,11 @@ contract CfdEngineOpenQuoter {
         int256 minVpi,
         int256 maxVpi
     ) private pure returns (bool affordable, uint256 maxMargin, uint256 totalNotionalFloor) {
-        (MarginClearinghouseAccountingLib.OpenCostPlan memory cost, uint256 minVpiReserve) =
-            _optimisticCostPlan(ctx, low, minVpi, maxVpi);
-        if (cost.insufficientFreeEquity) {
+        (bool pledgeAffordable, uint256 maxNetNewPledge) = _maxNetNewPledge(ctx, low, minVpi, maxVpi);
+        if (!pledgeAffordable) {
             return (false, 0, 0);
         }
 
-        uint256 minVpiIncrease =
-            minVpiReserve > ctx.snap.vpiRebateReserveAssets ? minVpiReserve - ctx.snap.vpiRebateReserveAssets : 0;
-        uint256 minVpiFromPledge = CfdEnginePlanLib.vpiReserveFromNewPledge(cost, minVpiIncrease);
         totalNotionalFloor = (ctx.currentLots + low) * ctx.price;
         uint256 minLiquidationReserve = Math.max(
             Math.mulDiv(totalNotionalFloor, ctx.snap.riskParams.bountyBps, 10_000), ctx.snap.riskParams.minBountyAssets
@@ -389,27 +385,6 @@ contract CfdEngineOpenQuoter {
         uint256 minReserveIncrease = minLiquidationReserve > ctx.snap.liquidationReserveAssets
             ? minLiquidationReserve - ctx.snap.liquidationReserveAssets
             : 0;
-        uint256 maxNewPledge = cost.resultingPositionMarginAssets - ctx.snap.position.margin;
-        if (minVpiFromPledge > maxNewPledge) {
-            return (false, 0, totalNotionalFloor);
-        }
-        uint256 maxNetNewPledge = maxNewPledge - minVpiFromPledge;
-
-        // Coupled VPI-rebate/reserve bound: for any single size in [low, high], a negative VPI rebate cannot fund
-        // fees or reserves beyond existing positive accrual plus excess VPI reserve because the -vpi terms cancel.
-        uint256 feeFloor = Math.mulDiv(low * ctx.price, ctx.snap.executionFeeBps, 10_000);
-        uint256 cushion = _vpiReserveCushion(ctx.snap.position.vpiAccrued, ctx.snap.vpiRebateReserveAssets);
-        uint256 coupledPledgeCost = feeFloor > cushion ? feeFloor - cushion : 0;
-        if (coupledPledgeCost > ctx.marginDelta) {
-            // Only a non-rebating point (vpi >= -cushion and vpi + fee >= marginDelta, leaving newPledge == 0) can pass.
-            if (minVpiIncrease > 0) {
-                return (false, 0, totalNotionalFloor);
-            }
-            maxNetNewPledge = 0;
-        } else {
-            maxNetNewPledge = Math.min(maxNetNewPledge, ctx.marginDelta - coupledPledgeCost);
-        }
-
         if (minReserveIncrease > maxNetNewPledge) {
             return (false, 0, totalNotionalFloor);
         }
@@ -418,6 +393,53 @@ contract CfdEngineOpenQuoter {
             maxMargin += ctx.snap.liquidationReserveAssets - minLiquidationReserve;
         }
         return (true, maxMargin, totalNotionalFloor);
+    }
+
+    function _maxNetNewPledge(
+        Context memory ctx,
+        uint256 low,
+        int256 minVpi,
+        int256 maxVpi
+    ) private pure returns (bool affordable, uint256 maxNetNewPledge) {
+        bool minVpiIncreases;
+        {
+            (MarginClearinghouseAccountingLib.OpenCostPlan memory cost, uint256 minVpiReserve) =
+                _optimisticCostPlan(ctx, low, minVpi, maxVpi);
+            if (cost.insufficientFreeEquity) {
+                return (false, 0);
+            }
+
+            uint256 minVpiIncrease =
+                minVpiReserve > ctx.snap.vpiRebateReserveAssets ? minVpiReserve - ctx.snap.vpiRebateReserveAssets : 0;
+            minVpiIncreases = minVpiIncrease > 0;
+            uint256 minVpiFromPledge = CfdEnginePlanLib.vpiReserveFromNewPledge(cost, minVpiIncrease);
+            uint256 maxNewPledge = cost.resultingPositionMarginAssets - ctx.snap.position.margin;
+            if (minVpiFromPledge > maxNewPledge) {
+                return (false, 0);
+            }
+            maxNetNewPledge = maxNewPledge - minVpiFromPledge;
+        }
+
+        // Coupled VPI-rebate/reserve bound: for any single size in [low, high], a negative VPI rebate cannot fund
+        // fees or reserves beyond existing positive accrual plus excess VPI reserve because the -vpi terms cancel.
+        uint256 coupledPledgeCost = _coupledPledgeCost(ctx, low);
+        if (coupledPledgeCost > ctx.marginDelta) {
+            // Only a non-rebating point (vpi >= -cushion and vpi + fee >= marginDelta, leaving newPledge == 0) can pass.
+            if (minVpiIncreases) {
+                return (false, 0);
+            }
+            return (true, 0);
+        }
+        return (true, Math.min(maxNetNewPledge, ctx.marginDelta - coupledPledgeCost));
+    }
+
+    function _coupledPledgeCost(
+        Context memory ctx,
+        uint256 low
+    ) private pure returns (uint256) {
+        uint256 feeFloor = Math.mulDiv(low * ctx.price, ctx.snap.executionFeeBps, 10_000);
+        uint256 cushion = _vpiReserveCushion(ctx.snap.position.vpiAccrued, ctx.snap.vpiRebateReserveAssets);
+        return feeFloor > cushion ? feeFloor - cushion : 0;
     }
 
     function _vpiBounds(
