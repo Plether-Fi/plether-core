@@ -185,9 +185,9 @@ contract CfdEngineAdmin is Ownable2Step {
         if (config.marketClosures.length > MAX_MARKET_CLOSURES) {
             revert CfdEngineAdmin__TooManyMarketClosures();
         }
-        uint64 previousEnd;
-        uint256 runStart;
-        uint256 runEnd;
+        uint64 previousEnd = 0;
+        uint256 runStart = 0;
+        uint256 runEnd = 0;
         for (uint256 i; i < config.marketClosures.length; ++i) {
             ICfdEngineAdminHost.MarketClosure calldata closure = config.marketClosures[i];
             if (closure.startTime >= closure.endTime || closure.startTime < previousEnd) {

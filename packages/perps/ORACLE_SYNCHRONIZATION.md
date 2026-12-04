@@ -50,7 +50,7 @@ Outside a freeze, the Oracle calls `parsePriceFeedUpdatesUnique` for each config
 `[commitTime + minOrderSettlementDelay, min(commitTime + orderSettlementWindow, block.timestamp)]`. It then calls `updatePriceFeeds` on the
 **same payload**, and verifies that each stored feed timestamp covers its corresponding parsed component.
 Each component must be published at least `minOrderSettlementDelay` seconds after the commit.
-The default delay is one second, including on the Arbitrum Sepolia release. The default settlement window is 15 seconds.
+The contract default delay is one second; the Arbitrum Sepolia and Arbitrum One release wrappers initialize it to two seconds. The default settlement window is 15 seconds.
 Governance can change the delay through a timelocked Router configuration, with
 `1 <= minOrderSettlementDelay <= orderSettlementWindow`.
 
