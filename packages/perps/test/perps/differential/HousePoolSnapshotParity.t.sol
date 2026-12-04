@@ -61,9 +61,15 @@ abstract contract HousePoolAccountingParityBase is BasePerpTest {
         bytes32 beforePreview = _accountingHash();
         if (pool.seniorPrincipal() + pool.juniorPrincipal() == 0) {
             assertEq(pool.getSettlementFreeAssets(), 0, "Settlement cash waits for stored LP principal");
-        } else {
+        } else if (pool.pendingRecapitalizationAssets() + pool.pendingTradingRevenueAssets() == 0) {
             assertEq(
                 pool.getSettlementFreeAssets(), pool.getFreeAssets(), "Settlement cash matches withdrawal reserves"
+            );
+        } else {
+            assertLe(
+                pool.getSettlementFreeAssets(),
+                pool.getFreeAssets(),
+                "Settlement cash stays conservative while pending claimant buckets exist"
             );
         }
         uint256 previewGasBefore = gasleft();
@@ -91,7 +97,17 @@ abstract contract HousePoolAccountingParityBase is BasePerpTest {
         assertEq(pool.unassignedAssets(), expected.unassigned, "reconciled ownerless assets");
         assertEq(pool.pendingRecapitalizationAssets(), expected.pendingRecapitalization, "remaining recapitalization");
         assertEq(pool.pendingTradingRevenueAssets(), expected.pendingRevenue, "remaining trading revenue");
-        assertEq(pool.getSettlementFreeAssets(), pool.getFreeAssets(), "Settlement cash matches reconciled reserves");
+        if (pool.pendingRecapitalizationAssets() + pool.pendingTradingRevenueAssets() == 0) {
+            assertEq(
+                pool.getSettlementFreeAssets(), pool.getFreeAssets(), "Settlement cash matches reconciled reserves"
+            );
+        } else {
+            assertLe(
+                pool.getSettlementFreeAssets(),
+                pool.getFreeAssets(),
+                "Settlement cash stays conservative while deferred claimant buckets exist"
+            );
+        }
         assertEq(pool.getMaxSeniorWithdraw(), preview[2], "senior withdrawal-cap parity");
         assertEq(pool.getMaxJuniorWithdraw(), preview[3], "junior withdrawal-cap parity");
     }
@@ -172,7 +188,11 @@ contract HousePoolSnapshotParityTest is HousePoolAccountingParityBase {
         uint256[4] memory preview = _assertPendingAccounting(
             ExpectedAccounting(survivingHwm, 0, survivingHwm, 25_000e6 - survivingHwm, 15_000e6, 15_000e6)
         );
-        assertEq(preview[2], 0, "residual claimant buckets reserve all remaining senior liquidity");
+        assertEq(
+            preview[2],
+            survivingHwm,
+            "claim-deferred residual claimant buckets must not double-reserve restored senior liquidity"
+        );
         assertEq(preview[3], 0, "no junior principal exists before residual settlement");
 
         stdstore.target(address(engine)).sig("totalTraderClaimBalanceAssets()").checked_write(uint256(0));

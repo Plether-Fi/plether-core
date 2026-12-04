@@ -233,7 +233,11 @@ contract HousePoolWaterfallTest is HousePoolTestBase {
 
         (uint256 pendingSenior,, uint256 maxSeniorWithdraw,) = pool.getPendingTrancheState();
         assertEq(pendingSenior, survivingHwm, "Preview should restore only the surviving Senior entitlement");
-        assertEq(maxSeniorWithdraw, 0, "Residual pending recapitalization should stay reserved from withdrawals");
+        assertEq(
+            maxSeniorWithdraw,
+            survivingHwm,
+            "Claim-deferred recapitalization residual must not double-reserve restored Senior withdrawals"
+        );
 
         vm.prank(address(seniorVault));
         pool.reconcile();
@@ -250,10 +254,23 @@ contract HousePoolWaterfallTest is HousePoolTestBase {
         assertEq(
             viewData.pendingRecapitalizationAssets, traderClaimLiability, "Liquidity view should expose residual recap"
         );
-        assertEq(viewData.freeAssets, 0, "Residual pending recap should reserve remaining free liquidity");
-        assertEq(pool.getMaxSeniorWithdraw(), 0, "Residual pending recap should reserve senior withdrawals");
+        assertEq(
+            viewData.freeAssets,
+            survivingHwm,
+            "Free liquidity should exclude claims and unassigned once without double-reserving deferred recap"
+        );
+        assertEq(
+            pool.getMaxSeniorWithdraw(),
+            survivingHwm,
+            "Restored senior principal should remain withdrawable above claim and unassigned reserves"
+        );
 
         _setTotalTraderClaim(0);
+        assertEq(
+            pool.getFreeAssets(),
+            survivingHwm,
+            "Clearing claims before reconcile must re-reserve the deferred recap residual"
+        );
         vm.prank(address(seniorVault));
         pool.reconcile();
 
@@ -281,7 +298,11 @@ contract HousePoolWaterfallTest is HousePoolTestBase {
         (uint256 pendingSenior, uint256 pendingJunior,, uint256 maxJuniorWithdraw) = pool.getPendingTrancheState();
         assertEq(pendingSenior, SEEDED_SENIOR, "Preview should restore seeded senior first");
         assertEq(pendingJunior, settleableAmount - SEEDED_SENIOR, "Preview should credit only settleable revenue");
-        assertEq(maxJuniorWithdraw, 0, "Residual pending revenue should stay reserved from withdrawals");
+        assertEq(
+            maxJuniorWithdraw,
+            settleableAmount - SEEDED_SENIOR,
+            "Claim-deferred revenue residual must not double-reserve settled Junior liquidity"
+        );
 
         vm.prank(address(juniorVault));
         pool.reconcile();
@@ -292,6 +313,11 @@ contract HousePoolWaterfallTest is HousePoolTestBase {
         assertFalse(pool.canAcceptTrancheDeposits(false), "Residual pending revenue should keep deposits shut");
 
         _setTotalTraderClaim(0);
+        assertEq(
+            pool.getFreeAssets(),
+            settleableAmount,
+            "Clearing claims before reconcile must re-reserve the deferred revenue residual"
+        );
         vm.prank(address(juniorVault));
         pool.reconcile();
 
