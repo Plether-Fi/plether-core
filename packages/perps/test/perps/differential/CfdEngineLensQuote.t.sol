@@ -300,6 +300,14 @@ contract CfdEngineLensQuoteTest is CfdEngineLensQuoteTestFixture {
         engineLens.quoteMaxOpen(account, CfdTypes.Side.LONG, 10_000e6, 1e8);
     }
 
+    function test_QuoteMaxOpen_PrunesHighVpiHealingReserveUnfundedBand() public {
+        // Regression from audit fuzz seed 0xb00a2dd51: steep negative-VPI rebates must not decouple
+        // settlement credit from VPI rebate reserve and exhaust MAX_SEARCH_NODES.
+        testFuzz_QuoteMaxOpen_DominatesEveryValidCandidate(
+            true, 30_394, 7_024_917_888_710_795_477, 43_218, 5756, 241_944_379, 71
+        );
+    }
+
     function testFuzz_QuoteMaxOpen_DominatesEveryValidCandidate(
         bool isLong,
         uint16 opposingLots,
