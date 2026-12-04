@@ -84,7 +84,10 @@ library CfdEnginePlanTypes {
     /// @param shortSide Aggregate SHORT-side state.
     /// @param poolAssets Gross physical assets used for planning; VPI and skew subtract claims and positive accrued VPI.
     /// @param poolCashAssets Physical-asset basis for open solvency and cash available for payouts and fee top-ups.
-    /// @param poolAdditionalReservedAssets Pending claimant inflows and unassigned assets protected from fee top-ups.
+    /// @param poolAdditionalReservedAssets Unassigned assets and freshly queued claimant inflows protected from fee
+    ///        top-ups.
+    /// @param poolDeferredPendingClaimantAssets Deferred pending claimant residual protected from fee top-ups only to
+    ///        the extent it exceeds trader claims and refundable positive VPI.
     /// @param poolQueuesTradingRevenue Whether new revenue joins the pending claimant reserve until reconciliation.
     /// @param accountBuckets Aggregate clearinghouse custody buckets for `account`.
     /// @param lockedBuckets Typed clearinghouse margin buckets for `account`.
@@ -125,6 +128,7 @@ library CfdEnginePlanTypes {
         uint256 poolAssets;
         uint256 poolCashAssets;
         uint256 poolAdditionalReservedAssets;
+        uint256 poolDeferredPendingClaimantAssets;
         bool poolQueuesTradingRevenue;
 
         IMarginClearinghouse.AccountAssetBuckets accountBuckets;

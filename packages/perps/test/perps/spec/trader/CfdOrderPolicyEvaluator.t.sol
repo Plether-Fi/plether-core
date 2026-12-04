@@ -703,9 +703,9 @@ contract CfdOrderPolicyEvaluatorTest is Test {
         vm.mockCall(ENGINE, abi.encodeWithSignature("currentCarryIndex()"), abi.encode(0));
         vm.mockCall(POOL, abi.encodeWithSignature("totalAssets()"), abi.encode(2_000_000e6));
         // Funded LP principals with no pending or unassigned reserves in this bounty-accounting scenario.
-        vm.mockCall(POOL, abi.encodeWithSignature("pendingRecapitalizationAssets()"), abi.encode(0));
-        vm.mockCall(POOL, abi.encodeWithSignature("pendingTradingRevenueAssets()"), abi.encode(0));
-        vm.mockCall(POOL, abi.encodeWithSignature("unassignedAssets()"), abi.encode(0));
+        vm.mockCall(
+            POOL, abi.encodeWithSignature("getSettlementReserveComponents()"), abi.encode(uint256(0), uint256(0))
+        );
         vm.mockCall(POOL, abi.encodeWithSignature("seniorPrincipal()"), abi.encode(1_000_000e6));
         vm.mockCall(POOL, abi.encodeWithSignature("juniorPrincipal()"), abi.encode(1_000_000e6));
 

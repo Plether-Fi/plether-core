@@ -392,6 +392,14 @@ interface IHousePool {
     /// @notice Unsettled trading revenue reserved from discretionary pool payouts.
     function pendingTradingRevenueAssets() external view returns (uint256);
 
+    /// @notice Returns the fixed and liability-overlapping pool reserve components for engine settlement.
+    /// @return fixedReservedAssets Unassigned assets plus freshly queued (unreconciled) pending claimant inflows.
+    /// @return deferredPendingClaimantAssets Already-reconciled deferred pending claimant residual.
+    function getSettlementReserveComponents()
+        external
+        view
+        returns (uint256 fixedReservedAssets, uint256 deferredPendingClaimantAssets);
+
     /// @notice Commits senior capacity for a delayed deposit request.
     /// @dev Callable only by the configured senior vault. The amount must fit additional capacity when reserved.
     /// @param amount Gross settlement token request amount to reserve (6 decimals)

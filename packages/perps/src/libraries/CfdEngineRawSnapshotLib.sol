@@ -25,8 +25,8 @@ library CfdEngineRawSnapshotLib {
         snap.account = account;
         snap.currentTimestamp = block.timestamp;
         snap.riskParams = ICfdEngineRiskParamsView(engineAddress).riskParams();
-        snap.poolAdditionalReservedAssets =
-            pool.pendingRecapitalizationAssets() + pool.pendingTradingRevenueAssets() + pool.unassignedAssets();
+        (snap.poolAdditionalReservedAssets, snap.poolDeferredPendingClaimantAssets) =
+            pool.getSettlementReserveComponents();
         snap.poolQueuesTradingRevenue = pool.seniorPrincipal() == 0 && pool.juniorPrincipal() == 0;
         snap.totalTraderClaimBalanceAssets = engine.totalTraderClaimBalanceAssets();
         snap.totalPositiveVpiAccruedAssets = engine.totalPositiveVpiAccruedAssets();

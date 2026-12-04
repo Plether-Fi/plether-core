@@ -193,14 +193,17 @@ contract CfdEngineProtocolLens is ICfdEngineProtocolLens {
         snapshot.degradedMode = engineContract.degradedMode();
     }
 
-    /// @notice Returns physical cash above current engine reserves and the caller's additional pool reservation.
+    /// @notice Returns physical cash above current engine reserves and non-overlapping pool reservations.
     /// @dev Uses live aggregate getters rather than authenticated terminal/VPI snapshots so HousePool can query this
     ///      during engine settlement. Negative lifetime-VPI backing is clearinghouse custody, not available pool cash.
     ///      This diagnostic does not apply HousePool's zero-principal protocol-fee policy.
-    /// @param reservedPoolAssets Pending claimant and unassigned assets additionally reserved by HousePool.
+    /// @param reservedPoolAssets Unassigned assets and freshly queued claimant inflows always reserved by HousePool.
+    /// @param deferredPendingClaimantAssets Already-reconciled deferred claimant residual reserved only above trader
+    ///        claims and refundable positive VPI.
     /// @return Unreserved settlement-token cash in six-decimal units.
     function getSettlementFreeAssets(
-        uint256 reservedPoolAssets
+        uint256 reservedPoolAssets,
+        uint256 deferredPendingClaimantAssets
     ) external view override returns (uint256) {
         (uint256 longMaxProfitAssets,,,) = engineContract.sides(0);
         (uint256 shortMaxProfitAssets,,,) = engineContract.sides(1);
@@ -209,7 +212,13 @@ contract CfdEngineProtocolLens is ICfdEngineProtocolLens {
         snapshot.maxLiabilityAssets = SolvencyAccountingLib.getMaxLiability(longMaxProfitAssets, shortMaxProfitAssets);
         snapshot.traderClaimBalanceAssets = engineContract.totalTraderClaimBalanceAssets();
         snapshot.totalPositiveVpiAccruedAssets = engineContract.totalPositiveVpiAccruedAssets();
-        snapshot.supplementalReservedAssets = reservedPoolAssets
+        uint256 nonOverlappingDeferredAssets = deferredPendingClaimantAssets > snapshot.traderClaimBalanceAssets
+            ? deferredPendingClaimantAssets - snapshot.traderClaimBalanceAssets
+            : 0;
+        nonOverlappingDeferredAssets = nonOverlappingDeferredAssets > snapshot.totalPositiveVpiAccruedAssets
+            ? nonOverlappingDeferredAssets - snapshot.totalPositiveVpiAccruedAssets
+            : 0;
+        snapshot.supplementalReservedAssets = reservedPoolAssets + nonOverlappingDeferredAssets
             + SolvencyAccountingLib.settlementBufferTargetAssets(
                 snapshot.maxLiabilityAssets, engineContract.settlementBufferBps()
             );

@@ -101,9 +101,9 @@ contract CfdRawSnapshotParityTest is Test {
             )
         );
         _mockUint(POOL, "totalAssets()", 2000e6);
-        _mockUint(POOL, "pendingRecapitalizationAssets()", 31e6);
-        _mockUint(POOL, "pendingTradingRevenueAssets()", 32e6);
-        _mockUint(POOL, "unassignedAssets()", 33e6);
+        vm.mockCall(
+            POOL, abi.encodeWithSignature("getSettlementReserveComponents()"), abi.encode(uint256(53e6), uint256(43e6))
+        );
         _mockUint(POOL, "seniorPrincipal()", 0);
         _mockUint(POOL, "juniorPrincipal()", 0);
         _mockUint(ENGINE, "totalTraderClaimBalanceAssets()", 44e6);
@@ -231,7 +231,8 @@ contract CfdRawSnapshotParityTest is Test {
             }),
             poolAssets: DEPTH,
             poolCashAssets: 2000e6,
-            poolAdditionalReservedAssets: 96e6,
+            poolAdditionalReservedAssets: 53e6,
+            poolDeferredPendingClaimantAssets: 43e6,
             poolQueuesTradingRevenue: true,
             accountBuckets: IMarginClearinghouse.AccountAssetBuckets({
                 settlementBalanceAssets: 1000e6,

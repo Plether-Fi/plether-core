@@ -35,10 +35,13 @@ interface ICfdEngineProtocolLens {
         uint256 markStalenessLimit
     ) external view returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot);
 
-    /// @notice Returns physical pool cash after current withdrawal reserves and a caller-supplied pool reservation.
+    /// @notice Returns physical pool cash after current withdrawal reserves and non-overlapping pool reservations.
     /// @dev Used during engine settlement; excludes refundable positive VPI and does not include receivable backing.
+    ///      `reservedPoolAssets` (unassigned and freshly queued claimant inflows) is always reserved, while
+    ///      `deferredPendingClaimantAssets` is reserved only to the extent it exceeds trader claims and positive VPI.
     function getSettlementFreeAssets(
-        uint256 reservedPoolAssets
+        uint256 reservedPoolAssets,
+        uint256 deferredPendingClaimantAssets
     ) external view returns (uint256);
 
     /// @notice Returns HousePool-facing runtime status sourced from the engine.

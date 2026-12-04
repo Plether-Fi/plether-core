@@ -18,6 +18,15 @@ contract MockInvariantHousePool is IHousePool {
     uint256 public pendingRecapitalizationAssets;
     uint256 public pendingTradingRevenueAssets;
 
+    function getSettlementReserveComponents()
+        external
+        view
+        returns (uint256 fixedReservedAssets, uint256 deferredPendingClaimantAssets)
+    {
+        fixedReservedAssets = pendingRecapitalizationAssets + pendingTradingRevenueAssets;
+        deferredPendingClaimantAssets = 0;
+    }
+
     constructor(
         address _settlementToken,
         address _engine

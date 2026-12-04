@@ -1118,9 +1118,15 @@ library CfdEnginePlanLib {
             return 0;
         }
         poolCashAssets -= positiveVpiAfterAssets;
+        uint256 nonOverlappingDeferredAssets = snap.poolDeferredPendingClaimantAssets;
+        nonOverlappingDeferredAssets =
+            nonOverlappingDeferredAssets > traderClaimsAssets ? nonOverlappingDeferredAssets - traderClaimsAssets : 0;
+        nonOverlappingDeferredAssets = nonOverlappingDeferredAssets > positiveVpiAfterAssets
+            ? nonOverlappingDeferredAssets - positiveVpiAfterAssets
+            : 0;
         uint256 reservedAssets = maxLiabilityAssets + traderClaimsAssets
             + SolvencyAccountingLib.settlementBufferTargetAssets(maxLiabilityAssets, snap.settlementBufferBps)
-            + snap.poolAdditionalReservedAssets;
+            + snap.poolAdditionalReservedAssets + nonOverlappingDeferredAssets;
         return poolCashAssets > reservedAssets ? poolCashAssets - reservedAssets : 0;
     }
 

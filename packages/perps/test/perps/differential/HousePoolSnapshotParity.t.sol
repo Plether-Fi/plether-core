@@ -172,7 +172,11 @@ contract HousePoolSnapshotParityTest is HousePoolAccountingParityBase {
         uint256[4] memory preview = _assertPendingAccounting(
             ExpectedAccounting(survivingHwm, 0, survivingHwm, 25_000e6 - survivingHwm, 15_000e6, 15_000e6)
         );
-        assertEq(preview[2], 0, "residual claimant buckets reserve all remaining senior liquidity");
+        assertEq(
+            preview[2],
+            survivingHwm,
+            "claim-deferred residual claimant buckets must not double-reserve restored senior liquidity"
+        );
         assertEq(preview[3], 0, "no junior principal exists before residual settlement");
 
         stdstore.target(address(engine)).sig("totalTraderClaimBalanceAssets()").checked_write(uint256(0));
