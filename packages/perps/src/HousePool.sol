@@ -242,7 +242,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         }
         IHousePoolRedemptionMathSidecar redemptionMathSidecar = IHousePoolRedemptionMathSidecar(_redemptionMathSidecar);
         try redemptionMathSidecar.implementationId() returns (bytes32 implementationId) {
-            if (implementationId != keccak256("Plether.HousePoolRedemptionMathSidecar.v2")) {
+            if (implementationId != keccak256("Plether.HousePoolRedemptionMathSidecar.v3")) {
                 revert HousePool__InvalidRedemptionMathSidecar();
             }
         } catch {
@@ -1662,10 +1662,17 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         HousePoolPendingPreviewLib.ClaimantPendingBuckets memory claimantBuckets = _getPendingClaimantBuckets();
         (
             HousePoolPendingPreviewLib.ClaimantPendingBuckets memory settleableClaimantBuckets,
-            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets
+            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets,
+            uint256 freshClaimantAssets
         ) = _resolvePendingClaimantBuckets(accountingSnapshot, reconcileSnapshot, claimantBuckets, markValid);
-        HousePoolPendingPreviewLib.PendingAccountingState memory nextState =
-            _previewPendingAccountingState(reconcileSnapshot, settleableClaimantBuckets, couponElapsed, markFresh);
+        HousePoolPendingPreviewLib.PendingAccountingState memory nextState = _previewPendingAccountingState(
+            reconcileSnapshot,
+            settleableClaimantBuckets,
+            freshClaimantAssets,
+            accountingSnapshot.terminalLpPriceDeltaAssets,
+            couponElapsed,
+            markFresh
+        );
 
         if (couponElapsed > 0) {
             lastSeniorCouponCheckpointTime = block.timestamp;
@@ -1709,13 +1716,20 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             markFresh && (!accountingSnapshot.hasOpenPositions || statusSnapshot.lastMarkTime <= block.timestamp);
         (
             HousePoolPendingPreviewLib.ClaimantPendingBuckets memory settleableClaimantBuckets,
-            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets
+            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets,
+            uint256 freshClaimantAssets
         ) = _resolvePendingClaimantBuckets(accountingSnapshot, reconcileSnapshot, claimantBuckets, markValid);
         ctx.residualPendingClaimantAssets = _pendingClaimantBucketAssets(remainingClaimantBuckets);
         uint256 couponElapsed =
             block.timestamp > lastSeniorCouponCheckpointTime ? block.timestamp - lastSeniorCouponCheckpointTime : 0;
-        ctx.pendingState =
-            _previewPendingAccountingState(reconcileSnapshot, settleableClaimantBuckets, couponElapsed, markFresh);
+        ctx.pendingState = _previewPendingAccountingState(
+            reconcileSnapshot,
+            settleableClaimantBuckets,
+            freshClaimantAssets,
+            accountingSnapshot.terminalLpPriceDeltaAssets,
+            couponElapsed,
+            markFresh
+        );
     }
 
     function _buildCurrentHousePoolContext() internal view returns (HousePoolContext memory ctx) {
@@ -1725,6 +1739,8 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     function _previewPendingAccountingState(
         HousePoolAccountingLib.ReconcileSnapshot memory reconcileSnapshot,
         HousePoolPendingPreviewLib.ClaimantPendingBuckets memory settleableClaimantBuckets,
+        uint256 freshClaimantAssets,
+        int256 terminalLpPriceDeltaAssets,
         uint256 couponElapsed,
         bool markFresh
     ) internal view returns (HousePoolPendingPreviewLib.PendingAccountingState memory pendingState) {
@@ -1733,6 +1749,8 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             currentState,
             reconcileSnapshot,
             settleableClaimantBuckets,
+            freshClaimantAssets,
+            terminalLpPriceDeltaAssets,
             _isSeniorSeedOnly(
                 currentState.seniorSupply,
                 currentState.waterfall.seniorPrincipal,
@@ -1880,7 +1898,8 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         view
         returns (
             HousePoolPendingPreviewLib.ClaimantPendingBuckets memory settleableClaimantBuckets,
-            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets
+            HousePoolPendingPreviewLib.ClaimantPendingBuckets memory remainingClaimantBuckets,
+            uint256 freshAssets
         )
     {
         uint256 totalPending = _pendingClaimantBucketAssets(claimantBuckets);
@@ -1900,7 +1919,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             claimantBuckets.recapitalizationAssets,
             claimantBuckets.revenueAssets
         );
-        uint256 freshAssets = Math.min(freshlyQueuedClaimantAssets, _pendingClaimantBucketAssets(claimantBuckets));
+        freshAssets = Math.min(freshlyQueuedClaimantAssets, _pendingClaimantBucketAssets(claimantBuckets));
         settleableClaimantBuckets = HousePoolPendingPreviewLib.settleableClaimantBuckets(
             claimantBuckets, distributableToClaims, seniorPrincipal + juniorPrincipal, freshAssets
         );

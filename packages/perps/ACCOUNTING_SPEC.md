@@ -388,10 +388,12 @@ historical deposits. `seniorHighWaterMark` records the Senior entitlement that f
 loss. With both tranches owned, reconciliation applies these rules:
 
 1. Checkpoint the elapsed Senior coupon as a transfer from Junior principal to Senior principal.
-2. Compare terminal equity, excluding reserved pending claimant inflows and `unassignedAssets`, with total principal.
-3. Charge a shortfall to Junior first, then Senior. Losses do not reduce the Senior high-water mark.
+2. Compare realized terminal equity — excluding reserved pending claimant inflows, `unassignedAssets`, and any
+   positive unrealized `terminalLpPriceDeltaAssets` — with total principal.
+3. Charge a realized shortfall to Junior first, then Senior. Losses do not reduce the Senior high-water mark.
 4. Apply settleable pending recapitalization to the remaining Senior recovery gap, leaving any excess unassigned.
-5. Route ordinary positive surplus to any remaining Senior recovery gap, then to Junior.
+5. Route ordinary positive surplus (including positive unrealized `terminalLpPriceDeltaAssets`) to any remaining
+   Senior recovery gap, then to Junior.
 6. Route settleable pending trading revenue last under the same Senior-first revenue rules. Reserving pending value
    in step 2 prevents counting it twice.
 

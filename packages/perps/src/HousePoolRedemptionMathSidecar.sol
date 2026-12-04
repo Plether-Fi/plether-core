@@ -13,7 +13,7 @@ import {HousePoolWaterfallAccountingLib} from "@plether/perps/libraries/HousePoo
 ///      sidecar has no storage, privileged caller, upgrade path, or ability to mutate protocol state.
 contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
 
-    bytes32 internal constant IMPLEMENTATION_ID = keccak256("Plether.HousePoolRedemptionMathSidecar.v2");
+    bytes32 internal constant IMPLEMENTATION_ID = keccak256("Plether.HousePoolRedemptionMathSidecar.v3");
 
     /// @inheritdoc IHousePoolRedemptionMathSidecar
     function implementationId() external pure returns (bytes32) {
@@ -25,6 +25,8 @@ contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
         HousePoolPendingPreviewLib.PendingAccountingState calldata state,
         HousePoolAccountingLib.ReconcileSnapshot calldata snapshot,
         HousePoolPendingPreviewLib.ClaimantPendingBuckets calldata settleableClaimantBuckets,
+        uint256 freshClaimantAssets,
+        int256 terminalLpPriceDeltaAssets,
         uint256 seniorRateBps,
         uint256 couponElapsed,
         bool markFresh
@@ -42,16 +44,36 @@ contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
                 snapshot.distributable > allocatedAssets ? snapshot.distributable - allocatedAssets : 0;
             uint256 distributableToClaims =
                 distributable > pendingState.unassignedAssets ? distributable - pendingState.unassignedAssets : 0;
-            if (distributableToClaims < claimedBeforeRecap) {
-                pendingState.waterfall = HousePoolWaterfallAccountingLib.absorbLoss(
-                    pendingState.waterfall, claimedBeforeRecap - distributableToClaims
-                );
+            // When settling pending recapitalization, exclude unrealized favorable price marks from pre-recap loss
+            // recognition so a temporary mark gain cannot mask realized Senior impairment and strand owner
+            // recapitalization in `unassignedAssets`. Only freshly queued inflows are subtracted from realized
+            // snapshot equity; already-deferred residuals settle out of unbooked gains and must not impair booked
+            // Senior principal backed by realized cash.
+            uint256 lossBasis = distributableToClaims;
+            if (settleableClaimantBuckets.recapitalizationAssets > 0 && terminalLpPriceDeltaAssets > 0) {
+                uint256 positiveMarkAssets = uint256(terminalLpPriceDeltaAssets);
+                uint256 realizedSnapshot =
+                    snapshot.distributable > positiveMarkAssets ? snapshot.distributable - positiveMarkAssets : 0;
+                uint256 freshAllocated = freshClaimantAssets < allocatedAssets ? freshClaimantAssets : allocatedAssets;
+                uint256 realizedAfterFresh = realizedSnapshot > freshAllocated ? realizedSnapshot - freshAllocated : 0;
+                uint256 realizedPreRecap = realizedAfterFresh > pendingState.unassignedAssets
+                    ? realizedAfterFresh - pendingState.unassignedAssets
+                    : 0;
+                if (realizedPreRecap < lossBasis) {
+                    lossBasis = realizedPreRecap;
+                }
+            }
+            if (lossBasis < claimedBeforeRecap) {
+                pendingState.waterfall =
+                    HousePoolWaterfallAccountingLib.absorbLoss(pendingState.waterfall, claimedBeforeRecap - lossBasis);
+                ordinaryRevenue = distributableToClaims - lossBasis;
             } else {
                 ordinaryRevenue = distributableToClaims - claimedBeforeRecap;
             }
         }
 
-        // Losses precede the recap; the recap precedes ordinary gains so Senior's gap is filled only once.
+        // Realized losses precede the recap; the recap precedes ordinary and marked gains so Senior's gap is filled
+        // by owner recapitalization first rather than temporary unrealized marks.
         HousePoolPendingPreviewLib.applyClaimantRecapitalizationIntent(
             pendingState, settleableClaimantBuckets.recapitalizationAssets
         );

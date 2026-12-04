@@ -67,6 +67,14 @@ contract PendingRevenueReserveTest is BasePerpTest {
         );
         vm.expectRevert(IHousePool.HousePool__InvalidRedemptionMathSidecar.selector);
         new HousePool(address(settlementToken), address(engine), address(housePoolRedemptionMathSidecar));
+
+        vm.mockCall(
+            address(housePoolRedemptionMathSidecar),
+            abi.encodeWithSelector(housePoolRedemptionMathSidecar.implementationId.selector),
+            abi.encode(keccak256("Plether.HousePoolRedemptionMathSidecar.v2"))
+        );
+        vm.expectRevert(IHousePool.HousePool__InvalidRedemptionMathSidecar.selector);
+        new HousePool(address(settlementToken), address(engine), address(housePoolRedemptionMathSidecar));
     }
 
     function _assertPendingRevenuePreservesReserve(
