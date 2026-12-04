@@ -1339,8 +1339,8 @@ the remaining endpoint envelope. If the former is smaller, meaning
 \(A_{\mathrm{eff}}<L_{\max}\), degraded mode
 latches. While degraded:
 
-- new opens are blocked;
-- position-backed withdrawals are blocked;
+- new opens and LP epoch settlement are blocked;
+- healthy unencumbered trader free-cash withdrawals and pending LP deposit cancellations remain available;
 - closes and liquidations remain available when oracle policy permits;
 - mark updates remain available; and
 - recapitalization can restore the balance sheet.
