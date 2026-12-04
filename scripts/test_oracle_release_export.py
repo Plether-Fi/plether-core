@@ -100,7 +100,7 @@ class SettlementConfigurationTest(unittest.TestCase):
         self.assertEqual(inventory[engine_id], "script/DeployPerpsArbitrumSepolia.s.sol")
         self.assertEqual(inventory[validator_id], "packages/perps/src/CfdOrderAdmissionValidator.sol")
         self.assertTrue((self.root / inventory[validator_id]).is_file())
-        self.assertEqual(self.manifest["economics"]["minOpenSlippageToleranceBps"], 25)
+        self.assertEqual(self.manifest["economics"]["minOpenSlippageToleranceBps"], 5)
         self.assertEqual(self.manifest["economics"]["initialMarginBps"], 30)
         self.assertEqual(self.manifest["economics"]["fadMarginBps"], 200)
         self.assertEqual(self.manifest["economics"]["fadRunwaySeconds"], 600)

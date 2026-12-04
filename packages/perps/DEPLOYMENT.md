@@ -106,7 +106,7 @@ Do not insert a nonce-consuming transaction into this sequence. The Router valid
 checks the actual Router address against the prediction. If the sequence breaks, recompute the prediction and deploy
 new dependencies; their immutable bindings cannot be repaired.
 
-The release wrappers initialize the Engine's `25`-bps minimum open slippage tolerance band and `10`-minute FAD runway,
+The release wrappers initialize the Engine's `5`-bps minimum open slippage tolerance band and `10`-minute FAD runway,
 HousePool's `$40M/80%` Senior limits, the Oracle's `25`-bps max basket confidence ratio, `2,500`-bps adverse
 multiplier, and `2`-second minimum settlement delay, and the Router's `$1,000` opening minimum, `30`-second execution window, and `0.25 USDG` maximum open and
 protection-trigger bounties. Later configuration changes use the applicable 72-hour governance paths.
@@ -169,7 +169,7 @@ six decimals; basis points use `10,000 = 100%`.
 | `protocolShareBps` | `0` (protocol liquidation fee disabled; remaining 50% goes to LPs) |
 | `executionFeeBps` | `4` |
 | `settlementBufferBps` | `25` (0.25% of maximum directional liability) |
-| `minOpenSlippageToleranceBps` | `25` (0.25% symmetric commit-time open/increase tolerance band; release-Engine constructor initialization) |
+| `minOpenSlippageToleranceBps` | `5` (0.05% symmetric commit-time open/increase tolerance band; release-Engine constructor initialization) |
 | `positionSizeQuantum` | `1e20` raw units (100 synthetic tokens) |
 | `fadRunwaySeconds` | `10 minutes` (release-Engine constructor initialization; recurring weekend FAD shoulders are `10m` pre-close / `5m` post-open) |
 | `basketMaxConfidenceRatioBps` | `25` (0.25% max aggregate basket confidence ratio; release-Oracle constructor initialization) |

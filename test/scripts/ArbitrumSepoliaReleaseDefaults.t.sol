@@ -821,7 +821,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         BootstrapPerpsArbitrumSepoliaHarness bootstrapScript = new BootstrapPerpsArbitrumSepoliaHarness();
 
         bootstrapScript.verifyInitialReleaseConfig(deployed.housePool, deployed.router);
-        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 25);
+        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 5);
         assertEq(deployed.engine.fadRunwaySeconds(), 10 minutes);
         assertEq(deployed.engineAdmin.riskConfigActivationTime(), 0);
         assertEq(deployed.engineAdmin.TIMELOCK_DELAY(), 72 hours);
@@ -847,7 +847,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         vm.prank(owner);
         deployed.engineAdmin.proposeRiskConfig(nextEngineConfig);
         assertEq(deployed.engineAdmin.riskConfigActivationTime(), block.timestamp + 72 hours);
-        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 25, "proposal changed live Engine config");
+        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 5, "proposal changed live Engine config");
         vm.expectRevert(bytes("Outstanding Engine risk proposal"));
         bootstrapScript.verifyInitialReleaseConfig(deployed.housePool, deployed.router);
         vm.prank(owner);
