@@ -20,6 +20,26 @@ CREATION_INPUT_LIMIT = 49_152
 SIZE_TEST_PATH = "test/scripts/PerpsReleaseDeploymentSize.t.sol"
 SIZE_TEST_SUITE = SIZE_TEST_PATH + ":PerpsReleaseDeploymentSizeTest"
 SIZE_TEST = "test_AllReleaseContractsFitFullDeploymentLimits()"
+MAINNET_SIZE_TEST_PATH = "test/scripts/PerpsArbitrumOneReleaseDeploymentSize.t.sol"
+MAINNET_SIZE_TEST_SUITE = MAINNET_SIZE_TEST_PATH + ":PerpsArbitrumOneReleaseDeploymentSizeTest"
+MAINNET_SIZE_TEST = "test_AllArbitrumOneReleaseContractsFitFullDeploymentLimits()"
+ARBITRUM_ONE_USDG = "0x004B506865409877C9fA29bfb1ebA929984B9bbC"
+NETWORK_CONFIGS = {
+    "arbitrum-sepolia": {
+        "chain_id": 421614,
+        "manifest": "deployments/arbitrum-sepolia-perps.template.json",
+        "size_test_path": SIZE_TEST_PATH,
+        "size_test_suite": SIZE_TEST_SUITE,
+        "size_test": SIZE_TEST,
+    },
+    "arbitrum-one": {
+        "chain_id": 42161,
+        "manifest": "deployments/arbitrum-one-perps.template.json",
+        "size_test_path": MAINNET_SIZE_TEST_PATH,
+        "size_test_suite": MAINNET_SIZE_TEST_SUITE,
+        "size_test": MAINNET_SIZE_TEST,
+    },
+}
 LOG_PREFIX = "RELEASE_SIZE "
 SOLC_VERSION = "0.8.39+commit.ce47f2c8"
 
@@ -43,7 +63,7 @@ def artifact_path(root, identifier):
 
 
 def validate_settlement_configuration(manifest):
-    """Check the new MockUSDG release's capabilities and separate rewards destination.
+    """Check settlement-token capabilities and separate rewards destination for Sepolia or Arbitrum One.
 
     Fresh releases require the canonical settlement-token schema without legacy aliases.
     This is a local configuration check, not proof of GDN eligibility or wallet control.
@@ -52,19 +72,37 @@ def validate_settlement_configuration(manifest):
         raise ValueError("Unsupported perps release manifest schema")
     contracts = manifest["contracts"]
     token = contracts.get("settlementToken", {})
-    if "mockUsdc" in contracts or token.get("artifact") != "script/DeployPerpsArbitrumSepolia.s.sol:MockUSDG":
-        raise ValueError("Schema 4 requires the explicit MockUSDG settlementToken artifact")
     metadata = manifest.get("settlementToken", {})
-    if (metadata.get("name") != "Mock USDG" or metadata.get("symbol") != "USDG"
-            or type(metadata.get("decimals")) is not int or metadata["decimals"] != 6
-            or metadata.get("isMock") is not True):
-        raise ValueError("Schema 4 requires six-decimal Mock USDG metadata")
-    if (metadata.get("supportsReceiveWithAuthorization") is not False
-            or metadata.get("supportsBridgeFunding") is not False):
-        raise ValueError("MockUSDG cannot advertise signed deposits or bridge funding")
     rewards = manifest.get("rewards", {})
-    if rewards.get("status") != "not_applicable":
-        raise ValueError("GDN rewards are not applicable to MockUSDG")
+    chain_id = manifest.get("network", {}).get("chainId")
+
+    if chain_id == 42161:
+        if "mockUsdc" in contracts or token.get("external") is not True or token.get("artifact"):
+            raise ValueError("Arbitrum One schema 4 requires an external settlementToken without a local artifact")
+        if (token.get("address") or "").lower() != ARBITRUM_ONE_USDG.lower():
+            raise ValueError("Arbitrum One settlementToken address must be canonical Paxos USDG")
+        if (metadata.get("name") != "Global Dollar" or metadata.get("symbol") != "USDG"
+                or type(metadata.get("decimals")) is not int or metadata["decimals"] != 6
+                or metadata.get("isMock") is not False):
+            raise ValueError("Arbitrum One schema 4 requires six-decimal non-mock Global Dollar (USDG) metadata")
+        if (metadata.get("supportsReceiveWithAuthorization") is not True
+                or type(metadata.get("supportsBridgeFunding")) is not bool):
+            raise ValueError("Arbitrum One USDG metadata has invalid capability flags")
+        if rewards.get("status") not in ("pending_onboarding", "active"):
+            raise ValueError("Arbitrum One rewards status must be pending_onboarding or active")
+    else:
+        if "mockUsdc" in contracts or token.get("artifact") != "script/DeployPerpsArbitrumSepolia.s.sol:MockUSDG":
+            raise ValueError("Schema 4 requires the explicit MockUSDG settlementToken artifact")
+        if (metadata.get("name") != "Mock USDG" or metadata.get("symbol") != "USDG"
+                or type(metadata.get("decimals")) is not int or metadata["decimals"] != 6
+                or metadata.get("isMock") is not True):
+            raise ValueError("Schema 4 requires six-decimal Mock USDG metadata")
+        if (metadata.get("supportsReceiveWithAuthorization") is not False
+                or metadata.get("supportsBridgeFunding") is not False):
+            raise ValueError("MockUSDG cannot advertise signed deposits or bridge funding")
+        if rewards.get("status") != "not_applicable":
+            raise ValueError("GDN rewards are not applicable to MockUSDG")
+
     holders = rewards.get("holdingContracts")
     if holders != ["marginClearinghouse", "housePool"] or any(key not in contracts for key in holders):
         raise ValueError("Rewards holding contracts must identify the clearinghouse and HousePool")
@@ -72,6 +110,8 @@ def validate_settlement_configuration(manifest):
         raise ValueError("Rewards payout address and controller must be explicitly configured or null")
     destination, controller = rewards["payoutAddress"], rewards["payoutController"]
     if destination is None and controller is None:
+        if rewards.get("status") == "active":
+            raise ValueError("Active rewards require nonzero payoutAddress and payoutController")
         return
     for value in (destination, controller):
         if not isinstance(value, str) or not re.fullmatch(r"0x[a-fA-F0-9]{40}", value) or int(value, 16) == 0:
@@ -86,10 +126,12 @@ def consumer_inventory(root, manifest):
     validate_settlement_configuration(manifest)
     inventory = {}
     for key, entry in manifest["contracts"].items():
+        if entry.get("external") is True:
+            continue
         identifier = artifact_identifier(key, entry)
         filename = identifier.split(":")[0]
         source = entry["artifact"].rsplit(":", 1)[0] if entry.get("artifact") else (
-            "script/" + filename if filename == "DeployPerpsArbitrumSepolia.s.sol"
+            "script/" + filename if filename in ("DeployPerpsArbitrumSepolia.s.sol", "DeployPerpsArbitrumOne.s.sol")
             else "packages/perps/src/" + filename
         )
         inventory[identifier] = source
@@ -198,16 +240,16 @@ def read_artifact(path):
     return artifact
 
 
-def parse_size_records(output):
+def parse_size_records(output, size_test_suite=SIZE_TEST_SUITE, size_test=SIZE_TEST):
     """Require the exact local test to pass, not just success-looking log lines."""
     result = json.loads(output)
-    if set(result) != {SIZE_TEST_SUITE}:
+    if set(result) != {size_test_suite}:
         raise ValueError("Expected exactly the local deployment-size suite")
-    tests = result[SIZE_TEST_SUITE]["test_results"]
-    if set(tests) != {SIZE_TEST} or tests[SIZE_TEST].get("status") != "Success":
+    tests = result[size_test_suite]["test_results"]
+    if set(tests) != {size_test} or tests[size_test].get("status") != "Success":
         raise ValueError("The required deployment-size test did not pass")
     records = []
-    for line in tests[SIZE_TEST].get("decoded_logs", []):
+    for line in tests[size_test].get("decoded_logs", []):
         if line.startswith(LOG_PREFIX):
             records.append(json.loads(line[len(LOG_PREFIX):]))
     if not records:
@@ -216,7 +258,7 @@ def parse_size_records(output):
 
 
 def validate_size_records(records, manifest, artifacts):
-    expected = manifest["contracts"]
+    expected = {key: entry for key, entry in manifest["contracts"].items() if entry.get("external") is not True}
     seen = set()
     for record in records:
         key = record.get("contractKey")
@@ -256,7 +298,10 @@ def validate_size_records(records, manifest, artifacts):
     return {record["contractKey"]: record for record in records}
 
 
-def export_release(root, output, source_revision=None):
+def export_release(root, output, source_revision=None, network="arbitrum-sepolia"):
+    if network not in NETWORK_CONFIGS:
+        raise ValueError(f"Unsupported network: {network}")
+    net = NETWORK_CONFIGS[network]
     root, output = Path(root).resolve(), Path(output).resolve()
     if output.exists():
         raise ValueError("Output directory already exists; choose a new directory")
@@ -287,16 +332,16 @@ def export_release(root, output, source_revision=None):
         build_root = Path(temporary)
         compiler_paths = ["--out", str(build_root / "out"), "--cache-path", str(build_root / "cache")]
         try:
-            manifest_path = root / "deployments/arbitrum-sepolia-perps.template.json"
+            manifest_path = root / net["manifest"]
             manifest = json.loads(manifest_path.read_text())
             inventory = consumer_inventory(root, manifest)
             build_sources = sorted(set(inventory.values()))
             run(["forge", "build", "--offline", *compiler_paths, *build_sources], "build.log")
             size_output = run([
-                "forge", "test", "--offline", *compiler_paths, "--match-path", SIZE_TEST_PATH,
-                "--match-test", "^" + re.escape(SIZE_TEST) + "$", "--json", "-vv",
+                "forge", "test", "--offline", *compiler_paths, "--match-path", net["size_test_path"],
+                "--match-test", "^" + re.escape(net["size_test"]) + "$", "--json", "-vv",
             ], "deployment-sizes.log")
-            records = parse_size_records(size_output)
+            records = parse_size_records(size_output, net["size_test_suite"], net["size_test"])
             artifacts = {identifier: read_artifact(artifact_path(build_root, identifier))
                          for identifier in sorted(inventory)}
             metadata_sources = validate_metadata_sources(root, before["sourceCommit"], inventory, artifacts)
@@ -306,6 +351,7 @@ def export_release(root, output, source_revision=None):
             report = {
                 "sourceCommit": before["sourceCommit"],
                 "sourceFingerprint": before,
+                "network": manifest.get("network", {"name": network, "chainId": net["chain_id"]}),
                 "schemaVersion": manifest["schemaVersion"],
                 "orderInterfaceVersion": manifest["orderInterfaceVersion"],
                 "manifestTemplateSha256": sha256_file(manifest_path),
@@ -313,10 +359,10 @@ def export_release(root, output, source_revision=None):
                 "compilerInputs": build_sources,
                 "compilerSources": metadata_sources,
                 "artifactIsolation": "fresh temporary output and cache shared by build and local deployment-size test",
-                "inventoryPolicy": "all manifest contracts and every declaration in perps consumer interface sources",
+                "inventoryPolicy": "all deployed manifest contracts and every declaration in perps consumer interface sources",
                 "deploymentSizeValidation": {
                     "environment": "local EVM; no RPC; inactive deployment",
-                    "test": SIZE_TEST_SUITE + "::" + SIZE_TEST,
+                    "test": net["size_test_suite"] + "::" + net["size_test"],
                     "runtimeLimitBytes": RUNTIME_LIMIT,
                     "creationInputLimitBytes": CREATION_INPUT_LIMIT,
                     "deployments": deployment_sizes,
@@ -362,9 +408,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New ignored or external output directory for the release bundle")
     parser.add_argument("--source-revision", help="Require this exact full immutable source commit (default: current HEAD)")
+    parser.add_argument(
+        "--network",
+        choices=sorted(NETWORK_CONFIGS),
+        default="arbitrum-sepolia",
+        help="Target release network (default: arbitrum-sepolia)",
+    )
     args = parser.parse_args()
     try:
-        report = export_release(Path(__file__).resolve().parents[1], args.output, args.source_revision)
+        report = export_release(Path(__file__).resolve().parents[1], args.output, args.source_revision, args.network)
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, sanitize_log(str(error)) + "\n")
     print(f"Exported {len(report['contracts'])} ABIs and complete local deployment-size evidence to {args.output}")

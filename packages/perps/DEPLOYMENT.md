@@ -57,21 +57,67 @@ transaction evidence unset and must not be marked deployed or active.
 
 ## Scripts and artifacts
 
-| Purpose | Repository-root path |
-| --- | --- |
-| Deploy and wire an inactive stack | `script/DeployPerpsArbitrumSepolia.s.sol` |
-| Set guardian, seed, optionally activate and fund test users | `script/BootstrapPerpsArbitrumSepolia.s.sol` |
-| Read-only deployed/seeded/active verification | `script/VerifyPerpsArbitrumSepolia.s.sol` |
-| Preflight and deployment simulation without broadcast | `scripts/prepare-perps-arbitrum-sepolia-release.sh` |
-| Environment template | `.env.arbitrum-sepolia-perps.example` |
-| Full-stack manifest template | `deployments/arbitrum-sepolia-perps.template.json` |
-| Consumer ABI and build-evidence export | `scripts/export-perps-release.py` |
-| Order pass followed by one bounded LP settlement pass | `scripts/settle-lp-epoch.sh` |
+| Purpose | Arbitrum Sepolia path | Arbitrum One mainnet path |
+| --- | --- | --- |
+| Deploy and wire an inactive stack | `script/DeployPerpsArbitrumSepolia.s.sol` | `script/DeployPerpsArbitrumOne.s.sol` |
+| Set guardian, seed, optionally activate / hand off ownership | `script/BootstrapPerpsArbitrumSepolia.s.sol` | `script/BootstrapPerpsArbitrumOne.s.sol` |
+| Read-only phase verification | `script/VerifyPerpsArbitrumSepolia.s.sol` | `script/VerifyPerpsArbitrumOne.s.sol` |
+| Preflight and deployment simulation without broadcast | `scripts/prepare-perps-arbitrum-sepolia-release.sh` | `scripts/prepare-perps-arbitrum-one-release.sh` |
+| Environment template | `.env.arbitrum-sepolia-perps.example` | `.env.arbitrum-one-perps.example` |
+| Full-stack manifest template | `deployments/arbitrum-sepolia-perps.template.json` | `deployments/arbitrum-one-perps.template.json` |
+| Consumer ABI and build-evidence export | `scripts/export-perps-release.py` | `scripts/export-perps-release.py --network arbitrum-one` |
+| Order pass followed by one bounded LP settlement pass | `scripts/settle-lp-epoch.sh` | `scripts/settle-lp-epoch.sh` |
 
-The full-stack manifest includes 31 contracts, including constructor-created children. Save the exact source commit,
+The full-stack manifest includes 31 contracts on Arbitrum Sepolia (including `MockUSDG`) and 30 deployed Plether contracts plus external canonical Paxos USDG on Arbitrum One, including constructor-created children. Save the exact source commit,
 compiler settings, deployment block, transaction receipts, addresses, runtime hashes, creation inputs, and active
 execution-config hash. The standalone verifier checks the deployment graph and release state; it does not replace
 comparison of every deployed bytecode artifact with the release build.
+
+## Arbitrum One mainnet release
+
+The Arbitrum One release (`chainId: 42161`) pins canonical Paxos Global Dollar (`USDG`) at
+`0x004B506865409877C9fA29bfb1ebA929984B9bbC` (6 decimals, `"Global Dollar"`, `"USDG"`, EIP-3009
+`receiveWithAuthorization` supported) and canonical Arbitrum One Pyth at `0xff1a0f4744e8582DF1aE09D5611b887B6a12925C`.
+No mock token is deployed and there is no minting or test-user funding path.
+
+Key production differences from the Arbitrum Sepolia workflow:
+
+1. **Separate deployment-time treasury**: `DeployPerpsArbitrumOne` requires `PERPS_TREASURY` (nonzero and distinct from
+   the deployer EOA) and calls `CfdEngine.setProtocolTreasury(PERPS_TREASURY)` before deploying `JuniorVault` so
+   `JuniorVault.maintenanceFeeRecipient()` snapshots the production treasury rather than the deployer.
+2. **Real USDG seeding**: The deployer must hold at least `2_000_000` raw USDG (`2 USDG`) before preflight and
+   bootstrap. `BootstrapPerpsArbitrumOne` verifies the balance and uses `SafeERC20.forceApprove` to fund the `1 USDG`
+   Junior and `1 USDG` Senior permanent seeds.
+3. **Six-contract `Ownable2Step` multisig handoff**: Setting `TRANSFER_OWNERSHIP=true` in `BootstrapPerpsArbitrumOne`
+   (with `PERPS_OWNER` set to the production Safe multisig, distinct from `PERPS_DEPLOYER`) proposes ownership transfer
+   on all six ownable contracts: `MarginClearinghouse`, `CfdEngine`, `CfdEngineAdmin`, `HousePool`, `OrderRouterAdmin`,
+   and `EmergencyPauseCoordinator`. The Safe must then execute `acceptOwnership()` on all six contracts.
+4. **Four verification phases**: `VerifyPerpsArbitrumOne` enforces `VERIFY_PHASE` in
+   `deployed | seeded | handoff_pending | active`. `active` requires all six `Ownable2Step` contracts to have
+   `owner() == PERPS_OWNER` and `pendingOwner() == address(0)` alongside active, unpaused trading.
+
+Run preflight, deploy, bootstrap, Safe acceptance, and verification from the repository root:
+
+```bash
+PERPS_RELEASE_ENV_FILE=.env.arbitrum-one-perps \
+  scripts/prepare-perps-arbitrum-one-release.sh
+
+set -a && source .env.arbitrum-one-perps && set +a
+forge script script/DeployPerpsArbitrumOne.s.sol:DeployPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=deployed forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# Configure guardian and permanent 1 USDG Junior/Senior seeds (ACTIVATE_TRADING=false, TRANSFER_OWNERSHIP=false)
+forge script script/BootstrapPerpsArbitrumOne.s.sol:BootstrapPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=seeded forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# Activate trading (with PYTH_UPDATE_DATA) and initiate Ownable2Step handoff to PERPS_OWNER
+ACTIVATE_TRADING=true TRANSFER_OWNERSHIP=true \
+  forge script script/BootstrapPerpsArbitrumOne.s.sol:BootstrapPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=handoff_pending forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# After the PERPS_OWNER Safe executes acceptOwnership() on all 6 ownable contracts:
+VERIFY_PHASE=active forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+```
 
 ## Deployment graph and ordering
 

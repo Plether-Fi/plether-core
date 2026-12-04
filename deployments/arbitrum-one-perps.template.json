@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 4,
+  "orderInterfaceVersion": 3,
+  "network": {
+    "name": "arbitrum-one",
+    "chainId": 42161
+  },
+  "release": {
+    "date": null,
+    "sourceCommit": null,
+    "forgeVersion": "1.5.1-stable",
+    "phase": "prepared",
+    "deploymentBlock": null,
+    "deployer": null,
+    "owner": null,
+    "guardian": null,
+    "deploymentTimeProtocolTreasury": null,
+    "pyth": "0xff1a0f4744e8582DF1aE09D5611b887B6a12925C"
+  },
+  "contracts": {
+    "settlementToken": {
+      "external": true,
+      "address": "0x004B506865409877C9fA29bfb1ebA929984B9bbC",
+      "runtimeCodeHash": null
+    },
+    "marginClearinghouse": { "address": null, "runtimeCodeHash": null },
+    "cfdEngine": {
+      "artifact": "script/DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseEngine",
+      "address": null,
+      "runtimeCodeHash": null
+    },
+    "cfdEnginePlanningReader": { "address": null, "runtimeCodeHash": null },
+    "terminalNavBookV2": { "address": null, "runtimeCodeHash": null },
+    "cfdEnginePlanner": { "address": null, "runtimeCodeHash": null },
+    "cfdEngineSettlementSidecar": { "address": null, "runtimeCodeHash": null },
+    "cfdEngineAdmin": { "address": null, "runtimeCodeHash": null },
+    "housePoolRedemptionMathSidecar": { "address": null, "runtimeCodeHash": null },
+    "housePool": {
+      "artifact": "script/DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseHousePool",
+      "address": null,
+      "runtimeCodeHash": null
+    },
+    "cfdEngineProtocolLens": { "address": null, "runtimeCodeHash": null },
+    "seniorVault": { "address": null, "runtimeCodeHash": null },
+    "juniorVault": { "address": null, "runtimeCodeHash": null },
+    "cfdEngineAccountLens": { "address": null, "runtimeCodeHash": null },
+    "cfdEngineLens": { "address": null, "runtimeCodeHash": null },
+    "cfdEngineOpenQuoter": { "address": null, "runtimeCodeHash": null },
+    "cfdOrderAdmissionValidator": { "address": null, "runtimeCodeHash": null },
+    "cfdOrderPolicyEvaluator": { "address": null, "runtimeCodeHash": null },
+    "cfdClosePreview": { "address": null, "runtimeCodeHash": null },
+    "orderRouterExecutionSidecar": { "address": null, "runtimeCodeHash": null },
+    "orderRecoverySidecar": { "address": null, "runtimeCodeHash": null },
+    "pletherOracle": {
+      "artifact": "script/DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseOracle",
+      "address": null,
+      "runtimeCodeHash": null
+    },
+    "orderRouterLiquidationBatchSidecar": { "address": null, "runtimeCodeHash": null },
+    "orderLifecycleBook": { "address": null, "runtimeCodeHash": null, "executionConfigHash": null },
+    "orderRouter": {
+      "artifact": "script/DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseRouter",
+      "address": null,
+      "runtimeCodeHash": null
+    },
+    "orderRouterAdmin": { "address": null, "runtimeCodeHash": null },
+    "positionProtectionBook": { "address": null, "runtimeCodeHash": null },
+    "perpsPublicLens": { "address": null, "runtimeCodeHash": null },
+    "settlementMonitorLens": { "address": null, "runtimeCodeHash": null },
+    "settlementMonitorLensSidecar": { "address": null, "runtimeCodeHash": null },
+    "emergencyPauseCoordinator": { "address": null, "runtimeCodeHash": null }
+  },
+  "settlementToken": {
+    "name": "Global Dollar",
+    "symbol": "USDG",
+    "decimals": 6,
+    "isMock": false,
+    "supportsReceiveWithAuthorization": true,
+    "supportsBridgeFunding": false
+  },
+  "rewards": {
+    "status": "pending_onboarding",
+    "holdingContracts": ["marginClearinghouse", "housePool"],
+    "payoutAddress": null,
+    "payoutController": null
+  },
+  "economics": {
+    "vpiFactorWad": "10000000000000000",
+    "maxSkewRatioWad": "400000000000000000",
+    "maintenanceMarginBps": 10,
+    "initialMarginBps": 30,
+    "liquidationChargeBps": 10,
+    "minimumLiquidationChargeAssets": "1000000",
+    "keeperShareBps": 5000,
+    "protocolShareBps": 0,
+    "minimumKeeperPayoutAssets": "500000",
+    "fadMarginBps": 200,
+    "fadRunwaySeconds": 600,
+    "fadLeadSeconds": 600,
+    "fadLagSeconds": 300,
+    "baseCarryBps": 500,
+    "executionFeeBps": 4,
+    "settlementBufferBps": 25,
+    "minOpenSlippageToleranceBps": 5,
+    "frozenCloseSpreadBps": 50,
+    "basketMaxConfidenceRatioBps": 25,
+    "minOrderSettlementDelay": 2,
+    "orderSettlementWindow": 15,
+    "adverseConfidenceMultiplierBps": 2500,
+    "minimumOpenNotionalAssets": "1000000000",
+    "maxExecutionWindowSeconds": 30,
+    "maxPendingOrders": 5,
+    "openOrderExecutionBountyBps": 1,
+    "minOpenOrderExecutionBountyAssets": "10000",
+    "maxOpenOrderExecutionBountyAssets": "250000",
+    "closeOrderExecutionBountyAssets": "0",
+    "positionProtectionTriggerBountyAssets": "250000",
+    "maxSeniorExposureAssets": "40000000000000",
+    "maxSeniorShareBps": 8000,
+    "seniorSeedAssets": "1000000",
+    "juniorSeedAssets": "1000000",
+    "seniorSeedReceiver": null,
+    "juniorSeedReceiver": null,
+    "juniorMaintenanceFeeAprBps": 0,
+    "juniorMaintenanceFeeRecipient": null,
+    "juniorFeeRecipientIsDeploymentTreasurySnapshot": true
+  },
+  "deploymentInitialization": {
+    "engineReleaseValuesConstructorInitialized": true,
+    "housePoolReleaseValuesConstructorInitialized": true,
+    "routerReleaseValuesConstructorInitialized": true,
+    "engineConfigActivationTimeAtDeployment": "0",
+    "housePoolConfigActivationTimeAtDeployment": "0",
+    "routerConfigActivationTimeAtDeployment": "0"
+  },
+  "transactions": {
+    "deployment": [],
+    "bootstrapSeeding": [],
+    "activation": [],
+    "ownershipHandoffProposal": [],
+    "ownershipHandoffAcceptance": []
+  },
+  "verification": {
+    "deployedPhase": { "txOrRunId": null, "passed": false },
+    "seededPhase": { "txOrRunId": null, "passed": false },
+    "handoffPendingPhase": { "txOrRunId": null, "passed": false },
+    "activePhase": { "txOrRunId": null, "passed": false },
+    "authenticatedPythDryRun": { "timestamp": null, "passed": false }
+  }
+}
