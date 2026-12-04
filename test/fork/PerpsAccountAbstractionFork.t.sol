@@ -275,7 +275,7 @@ contract PerpsAccountAbstractionForkTest is BasePerpTest {
             maxPostPositionSize: SIZE,
             minPostSettlementBalanceAssets: 0,
             minPostPositionEquityAssets: 0,
-            maxPostLeverageBps: 100_000
+            maxPostLeverageBps: close ? type(uint32).max : 100_000
         });
     }
 

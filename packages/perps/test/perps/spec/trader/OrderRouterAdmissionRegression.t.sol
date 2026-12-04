@@ -161,8 +161,8 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         _fundTrader(BOUNTY_TRADER, 5000e6);
         _open(BOUNTY_TRADER, CfdTypes.Side.LONG, 3 * BOUNTY_SIZE, 1000e6, BOUNTY_PRICE);
         OrderV3Types.OrderRequest memory request = _bountyRequest(CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
-        // Full closes ignore this bound, but the first reduction necessarily leaves a position.
-        request.bounds.minPostPositionEquityAssets = type(uint256).max;
+        // Closing 1x leaves 2x, which exceeds maxPostPositionSize = 1x, so this partial close must fail at execution.
+        request.bounds.maxPostPositionSize = BOUNTY_SIZE;
         vm.prank(BOUNTY_TRADER);
         uint64 first = router.commitOrder(request);
         uint64 second = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, 2 * BOUNTY_SIZE, 0);

@@ -784,7 +784,10 @@ post-position equity and an inclusive maximum post-leverage. Zero is an actual z
 that is separately required nonzero cannot use zero; integrations use the field type's maximum to express no
 practical ceiling. In particular, a fresh external request, including an attached protection parent, must supply the
 current nonzero execution-config hash. Only Router-authenticated TP/SL triggered or retried close attempts use zero as
-the internal unpinned marker. A terminal full close skips only the post-position equity and leverage checks because no
+the internal unpinned marker. Fresh close orders must leave `minPostPositionEquityAssets` at zero and
+`maxPostLeverageBps` at `type(uint32).max`; nonzero equity floors or finite leverage ceilings revert at commit with
+`OrderRouter__ClosePositionBoundsUnsupported` (zero leverage still reverts as `OrderRouter__ZeroPostLeverageBound`).
+A terminal full close also skips post-position equity and leverage checks because no
 position survives. Gross account debit
 includes settlement value lost or charged, consumed trader-claim value, and the
 reserved execution bounty; post-settlement balance means total internal settlement custody, including locked value.
@@ -1024,7 +1027,8 @@ expiry or terminal cleanup.
 
 A margin top-up made while the account has pending orders becomes protected active pledge. It contributes to the
 live position's price equity and liquidation buffer. Open and increase orders exclude this part of the pledge when
-checking initial margin and caller-pinned equity or leverage bounds.
+checking initial margin and caller-pinned equity or leverage bounds; fresh close orders reject caller-pinned
+post-position equity and leverage bounds at commit so post-commit top-ups cannot toggle queued partial closes.
 
 A close can move unused protected pledge into the released top-up balance. Released top-ups stay locked while the
 account has pending orders, including after a full close with a queued follower. Closes and liquidations can collect
