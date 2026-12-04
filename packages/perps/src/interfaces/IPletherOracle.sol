@@ -470,6 +470,12 @@ interface IPletherOracle {
     /// @return Aggregate-confidence multiplier in basis points.
     function adverseConfidenceMultiplierBps() external view returns (uint256);
 
+    /// @notice Returns the newest component publish time accepted by a live `PoolReconcile` update.
+    /// @dev Live historical order fills are floored at this timestamp so orders committed before an LP epoch
+    ///      settlement cannot execute on an oracle tick older than the mark that settled the pool.
+    /// @return Publish timestamp in Unix seconds, or zero before any live `PoolReconcile` update.
+    function lastPoolReconcilePublishTime() external view returns (uint64);
+
     /// @notice Returns the engine used for cap, side, and calendar state.
     /// @return Configured perps engine.
     function engine() external view returns (ICfdEngineCore);

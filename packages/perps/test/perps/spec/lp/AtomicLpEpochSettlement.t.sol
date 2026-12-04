@@ -2,13 +2,14 @@
 pragma solidity 0.8.39;
 
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
-
+import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {TrancheVault} from "@plether/perps/TrancheVault.sol";
 import {ICfdEngineAdminHost} from "@plether/perps/interfaces/ICfdEngineAdminHost.sol";
 import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IOrderRouterAdminHost} from "@plether/perps/interfaces/IOrderRouterAdminHost.sol";
 import {IPletherOracle} from "@plether/perps/interfaces/IPletherOracle.sol";
 import {PythStructs} from "@plether/shared/interfaces/IPyth.sol";
+import {MockPyth} from "@plether/test-utils/MockPyth.sol";
 import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -1082,6 +1083,168 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
         assertEq(address(receiver).balance, 1 ether, "only excess ETH must be returned");
         assertEq(routerAdmin.claimableEth(address(receiver)), 0, "the bounded callback must not require deferral");
         assertEq(address(baseMockPyth).balance, 1 ether, "Pyth must receive exactly its quoted fee");
+    }
+
+    function test_AtomicSettlement_DipSettlementFloorsHistoricalCloseAboveOlderCapTick() public {
+        uint256 juniorDeposit = 500_000e6;
+        uint256 aliceShares = _seedJuniorLp(ALICE, juniorDeposit);
+        uint256 bobShares = _seedJuniorLp(BOB, juniorDeposit);
+        vm.warp(juniorVault.lastDepositTime(BOB) + juniorVault.DEPOSIT_COOLDOWN());
+
+        _fundTrader(TRADER, 10_001e6);
+        _open(TRADER, CfdTypes.Side.SHORT, 100_000e18, 10_000e6, CAP_PRICE);
+        {
+            (,,, uint256 maxProfit,,,) = engine.positions(TRADER);
+            assertEq(maxProfit, 0, "cap-filled short has zero max-profit reserve");
+        }
+
+        uint256 redeemId = _requestJuniorRedeem(ALICE, aliceShares);
+        {
+            uint256 epochStart = pool.lpEpochStart(redeemId);
+            vm.warp(epochStart);
+            vm.roll(vm.getBlockNumber() + 1);
+            router.updateMarkPrice(_uniqueBasketData(CAP_PRICE, epochStart, epochStart - 1));
+        }
+
+        {
+            vm.prank(TRADER);
+            uint64 closeId = router.commitOrder(CfdTypes.Side.SHORT, 100_000e18, 0, 1, true);
+            uint256 commitTime = router.lifecycleBook().orderTiming(closeId).commitTimestamp;
+            uint256 pledge = clearinghouse.pnlPledgeAssets(TRADER);
+            uint256 dipPrice = 190_000_000;
+
+            vm.warp(commitTime + 2);
+            vm.roll(vm.getBlockNumber() + 1);
+
+            // Settle the LP epoch on the dip; this raises the oracle's historical floor to commitTime + 2.
+            router.settleLpEpoch(_uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
+            assertEq(pletherOracle.lastPoolReconcilePublishTime(), commitTime + 2);
+            assertEq(engine.terminalNavSnapshot().terminalLpPriceDeltaAssets, int256(pledge));
+
+            // Executing the pre-committed close on the older commitTime + 1 cap tick must be rejected as unavailable.
+            OrderV3Types.ExecutionResult memory olderCapAttempt =
+                router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 1, commitTime));
+            assertEq(uint8(olderCapAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+            assertEq(uint8(olderCapAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+            (uint256 sizeStillOpen,,,,,,) = engine.positions(TRADER);
+            assertEq(sizeStillOpen, 100_000e18, "older cap tick must not close the short");
+
+            // Waiting for a later rebound tick also fails parsePriceFeedUpdatesUnique because prevPublishTime >= 102.
+            vm.warp(commitTime + 5);
+            vm.roll(vm.getBlockNumber() + 1);
+            OrderV3Types.ExecutionResult memory reboundAttempt =
+                router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 5, commitTime + 4));
+            assertEq(uint8(reboundAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+            assertEq(uint8(reboundAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+
+            // Only the commitTime + 2 dip tick satisfies the unique floor, collecting the full pledge into the pool.
+            OrderV3Types.ExecutionResult memory dipClose =
+                router.executeOrder(closeId, _uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
+            assertEq(uint8(dipClose.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            (uint256 sizeAfter,,,,,,) = engine.positions(TRADER);
+            assertEq(sizeAfter, 0, "dip tick must execute the close");
+        }
+
+        vm.prank(ALICE);
+        uint256 aliceOut = juniorVault.claimRedeem(redeemId, aliceShares, ALICE, ALICE);
+        uint256 bobRedeemId = _requestJuniorRedeem(BOB, bobShares);
+        _warpToEpoch(bobRedeemId);
+        pool.settleLpEpoch(0, 0);
+        vm.prank(BOB);
+        uint256 bobOut = juniorVault.claimRedeem(bobRedeemId, bobShares, BOB, BOB);
+
+        assertGt(aliceOut, juniorDeposit, "exiting junior receives their share of the collected pledge");
+        assertGt(bobOut, juniorDeposit, "staying junior also receives their share of the collected pledge");
+        assertApproxEqAbs(aliceOut, bobOut, 2, "both equal juniors share the collected pledge fairly");
+    }
+
+    function test_AtomicSettlement_MarkRefreshRolledBackAndFrozenSettleDoNotAdvanceReconcileFloor() public {
+        uint256 aliceShares = _seedJuniorLp(ALICE, 100_000e6);
+        vm.warp(juniorVault.lastDepositTime(ALICE) + juniorVault.DEPOSIT_COOLDOWN());
+        _openMarkSensitivePosition();
+        assertEq(pletherOracle.lastPoolReconcilePublishTime(), 0);
+
+        // Normal mark refresh does not advance lastPoolReconcilePublishTime or block historical fills at commitTime + 1.
+        vm.prank(TRADER);
+        uint64 closeId = router.commitOrder(CfdTypes.Side.LONG, 1000e18, 0, CAP_PRICE, true);
+        uint256 commitTime = router.lifecycleBook().orderTiming(closeId).commitTimestamp;
+
+        vm.warp(commitTime + 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        router.updateMarkPrice(_uniqueBasketData(110_000_000, commitTime + 2, commitTime + 1));
+        assertEq(pletherOracle.lastPoolReconcilePublishTime(), 0, "MarkRefresh must not advance PoolReconcile floor");
+
+        // A rolled-back settleLpEpoch with no matured LP work must not advance lastPoolReconcilePublishTime.
+        vm.expectRevert(IHousePool.HousePool__NoLpEpochProgress.selector);
+        router.settleLpEpoch(_uniqueBasketData(110_000_000, commitTime + 2, commitTime + 1));
+        assertEq(pletherOracle.lastPoolReconcilePublishTime(), 0, "reverted settlement must roll back floor");
+
+        // Historical close at commitTime + 1 still executes normally when no LP epoch settled after commit.
+        OrderV3Types.ExecutionResult memory closeRes =
+            router.executeOrder(closeId, _uniqueBasketData(100_000_000, commitTime + 1, commitTime));
+        assertEq(uint8(closeRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+        // Frozen LP settlement also must not advance lastPoolReconcilePublishTime.
+        _openMarkSensitivePosition();
+        uint256 redeemId = _requestJuniorRedeem(ALICE, aliceShares / 2);
+        vm.warp(SATURDAY_FROZEN - 16 hours);
+        router.updateMarkPrice(_uniqueBasketData(100_000_000, block.timestamp, block.timestamp - 1));
+        vm.warp(SATURDAY_FROZEN);
+        assertTrue(engine.isOracleFrozen(), "fixture must be frozen");
+        router.settleLpEpoch(new bytes[](0));
+        assertEq(juniorVault.claimableRedeemRequest(redeemId, ALICE), aliceShares / 2);
+        assertEq(pletherOracle.lastPoolReconcilePublishTime(), 0, "frozen settlement must not advance floor");
+    }
+
+    function test_AtomicSettlement_LateSettleBeyondOrderSettlementWindowBlocksRetroactiveFill() public {
+        uint256 aliceShares = _seedJuniorLp(ALICE, 100_000e6);
+        vm.warp(juniorVault.lastDepositTime(ALICE) + juniorVault.DEPOSIT_COOLDOWN());
+        _openMarkSensitivePosition();
+
+        uint256 redeemId = _requestJuniorRedeem(ALICE, aliceShares / 2);
+        uint256 epochStart = pool.lpEpochStart(redeemId);
+        vm.warp(epochStart);
+        vm.roll(vm.getBlockNumber() + 1);
+        router.updateMarkPrice(_uniqueBasketData(100_000_000, epochStart, epochStart - 1));
+
+        vm.prank(TRADER);
+        uint64 closeId = router.commitOrder(CfdTypes.Side.LONG, 1000e18, 0, CAP_PRICE, true);
+        uint256 commitTime = router.lifecycleBook().orderTiming(closeId).commitTimestamp;
+        uint256 deadline = router.lifecycleBook().orderTiming(closeId).executionDeadline;
+
+        // Settle the LP epoch after the order's 15-second historical settlement window has closed.
+        uint256 lateTime = commitTime + pletherOracle.orderSettlementWindow() + 5;
+        assertLt(lateTime, deadline, "test must run before order expiry");
+        vm.warp(lateTime);
+        vm.roll(vm.getBlockNumber() + 1);
+        router.settleLpEpoch(_uniqueBasketData(110_000_000, lateTime, lateTime - 1));
+        assertEq(pletherOracle.lastPoolReconcilePublishTime(), lateTime);
+
+        OrderV3Types.ExecutionResult memory retroactive =
+            router.executeOrder(closeId, _uniqueBasketData(100_000_000, commitTime + 1, commitTime));
+        assertEq(uint8(retroactive.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+        assertEq(uint8(retroactive.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+
+        vm.warp(deadline + 1);
+        OrderV3Types.ExecutionResult memory expired = router.expireOrder(closeId);
+        assertEq(uint8(expired.status), uint8(OrderV3Types.LifecycleStatus.Failed));
+        assertEq(uint8(expired.terminalReason), uint8(OrderV3Types.TerminalReason.Expired));
+    }
+
+    function _uniqueBasketData(
+        uint256 price,
+        uint256 publishTime,
+        uint256 prevPublishTime
+    ) private pure returns (bytes[] memory updateData) {
+        bytes32[] memory ids = _basePythFeedIds();
+        MockPyth.FeedUpdate[] memory updates = new MockPyth.FeedUpdate[](ids.length);
+        for (uint256 i; i < ids.length; ++i) {
+            updates[i] = MockPyth.FeedUpdate(
+                ids[i], MockPyth.MockPrice(int64(uint64(price)), 0, -8, publishTime, prevPublishTime)
+            );
+        }
+        updateData = new bytes[](1);
+        updateData[0] = abi.encode(updates);
     }
 
 }
