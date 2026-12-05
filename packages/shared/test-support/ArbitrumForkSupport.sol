@@ -16,7 +16,7 @@ contract ForkArbSys {
 library ArbitrumForkSupport {
 
     function install() internal {
-        require(block.chainid == 421_614, "Arbitrum Sepolia fork required");
+        require(block.chainid == 421_614 || block.chainid == 42_161, "Arbitrum fork required");
         Vm(address(uint160(uint256(keccak256("hevm cheat code"))))).etch(address(100), type(ForkArbSys).runtimeCode);
     }
 
