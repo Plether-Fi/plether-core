@@ -1292,9 +1292,8 @@ contract PerpHousePoolLifecycleInvariantTest is BasePerpTest {
         assertEq(vault.maxDeposit(actor), expectedClaimableDepositAssets, "maxDeposit must match deposit claim head");
         assertEq(vault.maxMint(actor), expectedClaimableDepositShares, "maxMint must match deposit claim head");
 
-        uint256 redeemHead = vault.controllerRedeemHead(actor);
-        uint256 expectedClaimableRedeemAssets = redeemHead == 0 ? 0 : vault.claimableRedeemAssets(redeemHead, actor);
-        uint256 expectedClaimableRedeemShares = redeemHead == 0 ? 0 : vault.claimableRedeemRequest(redeemHead, actor);
+        (uint256 expectedClaimableRedeemShares, uint256 expectedClaimableRedeemAssets) =
+            _expectedRedeemClaimHead(vault, actor);
         uint256 maxWithdraw_ = vault.maxWithdraw(actor);
         uint256 maxRedeem_ = vault.maxRedeem(actor);
         assertEq(maxWithdraw_, expectedClaimableRedeemAssets, "maxWithdraw must match redeem claim head");
@@ -1309,6 +1308,27 @@ contract PerpHousePoolLifecycleInvariantTest is BasePerpTest {
         }
 
         assertLe(vault.maxRequestRedeem(actor), unlockedShares, "redeem requests cannot exceed unlocked shares");
+    }
+
+    function _expectedRedeemClaimHead(
+        TrancheVault vault,
+        address actor
+    ) internal view returns (uint256 shares, uint256 assets) {
+        uint256 requestId = vault.controllerRedeemHead(actor);
+        uint256 skipped;
+        while (requestId != 0) {
+            shares = vault.claimableRedeemRequest(requestId, actor);
+            assets = vault.claimableRedeemAssets(requestId, actor);
+            if (shares != 0 || assets != 0 || skipped == 16) {
+                break;
+            }
+            (uint256 epochShares, uint256 fundedShares,,,,,,,, bool refundEnabled) = vault.redeemEpochs(requestId);
+            if (!refundEnabled && fundedShares != epochShares) {
+                break;
+            }
+            (,,,,, requestId,,,) = vault.redeemRequests(actor, requestId);
+            ++skipped;
+        }
     }
 
     function _unlockedShares(
