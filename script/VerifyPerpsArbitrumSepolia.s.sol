@@ -256,7 +256,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         );
         require(deployed.terminalNavBook.SIZE_QUANTUM() == 1e20, "Position quantum mismatch");
         require(
-            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "Redemption math implementation mismatch"
         );
 

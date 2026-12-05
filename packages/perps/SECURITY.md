@@ -350,7 +350,7 @@ These are the highest-value properties an auditor should expect to hold.
 | Trader claim liabilities are senior | Trader claim balance remains a senior claim on pool liquidity until serviced; keeper bounties are not pool liabilities |
 | Explicit terminal deficit | Signed terminal liabilities above physical assets and collectible terminal receivables are persisted on fresh reconcile and block LP entry |
 | Claimant allocation once | Unchanged repeated reconciliation cannot re-reserve already credited backing; a bounded payout debit retires unsupported pending value at the next mark-valid stable canonical preview/reconcile without treating marked receivables as withdrawal cash |
-| Senior restoration once | Coupon and loss precede pending recapitalization, ordinary positive revenue follows it, and pending revenue is last; pending recapitalization fills the existing Senior recovery gap before later revenue can fill the same gap |
+| Senior restoration once | Coupon and realized loss (excluding unrealized favorable price marks) precede pending recapitalization, ordinary and marked positive gains follow it, and pending revenue is last; pending recapitalization fills the realized Senior recovery gap before later or unrealized favorable marks can mask or fill the same gap |
 
 ### Position and engine accounting
 

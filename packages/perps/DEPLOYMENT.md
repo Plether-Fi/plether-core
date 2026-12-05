@@ -177,9 +177,10 @@ CfdClosePreview is a separate stateless contract, not the policy evaluator or a 
 
 HousePool deliberately has no getter for its immutable redemption-math sidecar. Preserve its constructor input and
 creation evidence. Bootstrap's supplied-sidecar check proves code and
-`implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v2")`, not the Pool's hidden binding.
-The v2 sidecar also supplies the pure reconciliation planner and pending-claimant caps. Deploy it with the matching
-HousePool revision; the Pool rejects a v1 redemption-only implementation.
+`implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v3")`, not the Pool's hidden binding.
+The v3 sidecar supplies the pure reconciliation planner (excluding unrealized positive price marks from pre-recap
+loss recognition) and pending-claimant caps. Deploy it with the matching HousePool revision; the Pool rejects v1
+and v2 implementations.
 
 ## Initial release parameters
 
