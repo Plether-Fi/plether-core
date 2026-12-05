@@ -267,7 +267,7 @@ contract DeployPerpsArbitrumOne is Script {
         );
         require(
             deployed.housePoolRedemptionMathSidecar.implementationId()
-                == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+                == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "HousePool redemption math sidecar ID mismatch"
         );
         deployed.housePool = new ArbitrumOneReleaseHousePool(
