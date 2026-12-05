@@ -4,15 +4,19 @@ pragma solidity 0.8.39;
 import {BootstrapPerpsArbitrumOne} from "../../script/BootstrapPerpsArbitrumOne.s.sol";
 import {DeployPerpsArbitrumOne} from "../../script/DeployPerpsArbitrumOne.s.sol";
 import {VerifyPerpsArbitrumOne} from "../../script/VerifyPerpsArbitrumOne.s.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
+import {EmergencyPauseCoordinator} from "@plether/perps/EmergencyPauseCoordinator.sol";
 import {MarginClearinghouse} from "@plether/perps/MarginClearinghouse.sol";
 import {OrderRouter} from "@plether/perps/OrderRouter.sol";
 import {OrderRouterAdmin} from "@plether/perps/OrderRouterAdmin.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {PletherOracle} from "@plether/perps/PletherOracle.sol";
+import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 import {IPositionProtectionActions} from "@plether/perps/interfaces/IPositionProtectionActions.sol";
@@ -615,6 +619,162 @@ contract PerpsArbitrumOneForkTest is Test {
         vm.prank(FLAT_TRADER);
         d.clearinghouse.withdrawMargin(3000e6);
         assertEq(IERC20(USDG).balanceOf(FLAT_TRADER), 3000e6, "healthy flat trader withdrew real USDG in degraded mode");
+
+        // Safe recovery: clearing degraded mode fails while insolvent, and only the Safe owner can recapitalize.
+        vm.prank(MULTISIG_OWNER);
+        vm.expectRevert(ICfdEngineTypes.CfdEngine__StillInsolvent.selector);
+        d.engine.clearDegradedMode();
+
+        vm.prank(TRADER);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, TRADER));
+        d.engine.recapitalizePool(1e6);
+
+        // Safe recapitalizes the pool with 50k real Paxos USDG, then explicitly clears degraded mode.
+        uint256 recapAmount = 50_000e6;
+        deal(USDG, MULTISIG_OWNER, recapAmount);
+        vm.startPrank(MULTISIG_OWNER);
+        IERC20(USDG).approve(address(d.engine), recapAmount);
+        d.engine.recapitalizePool(recapAmount);
+        vm.stopPrank();
+        assertEq(
+            d.housePool.pendingRecapitalizationAssets(), recapAmount, "recapitalization queued for claimant routing"
+        );
+        assertTrue(d.engine.degradedMode(), "recapitalization alone must not auto-clear degraded mode");
+
+        vm.prank(MULTISIG_OWNER);
+        d.engine.clearDegradedMode();
+        assertFalse(d.engine.degradedMode(), "Safe cleared degraded mode after recapitalization");
+
+        // Re-deposit FLAT_TRADER's real USDG and execute a fresh LONG open on real signed Pyth `friday-opening` to
+        // prove normal trading is restored after recovery.
+        vm.startPrank(FLAT_TRADER);
+        IERC20(USDG).approve(address(d.clearinghouse), 3000e6);
+        d.clearinghouse.depositMargin(3000e6);
+        vm.stopPrank();
+
+        vm.warp(pythFriOpenTime - 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 recoveryTarget = (d.engine.lastMarkPrice() * (10_000 - 300)) / 10_000;
+        OrderV3Types.OrderRequest memory recoveryOpen =
+            _openRequest(keccak256("arb-one-recap-open"), CfdTypes.Side.LONG, 2000e18, 500e6, recoveryTarget);
+        vm.prank(FLAT_TRADER);
+        uint64 recoveryOpenId = d.router.commitOrder(recoveryOpen);
+
+        vm.warp(pythFriOpenTime);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 recoveryFee = d.router.pletherOracle().getOrderExecutionFee(pythFriOpenData);
+        vm.prank(KEEPER);
+        OrderV3Types.ExecutionResult memory recoveryRes =
+            d.router.executeOrder{value: recoveryFee}(recoveryOpenId, pythFriOpenData);
+        assertEq(
+            uint256(recoveryRes.status), uint256(OrderV3Types.LifecycleStatus.Executed), "post-recap open executed"
+        );
+    }
+
+    function testFork_ArbitrumOne_GuardianFullContainmentRiskOffCloseAndSafeUnpause() public {
+        _settleJuniorDeposit(LP_USER, 500_000e6);
+        _fundTraderUsdg(TRADER, 5000e6);
+        _fundTraderUsdg(FLAT_TRADER, 5000e6);
+
+        // Open LONG for TRADER on real signed Pyth `before`.
+        vm.warp(pythBeforeTime - 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 validTarget = (d.engine.lastMarkPrice() * (10_000 - 15)) / 10_000;
+        OrderV3Types.OrderRequest memory openReq =
+            _openRequest(keccak256("arb-one-pause-open"), CfdTypes.Side.LONG, POSITION_SIZE, 2000e6, validTarget);
+        vm.prank(TRADER);
+        uint64 openId = d.router.commitOrder(openReq);
+
+        vm.warp(pythBeforeTime);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 openFee = d.router.pletherOracle().getOrderExecutionFee(pythBeforeData);
+        vm.prank(KEEPER);
+        OrderV3Types.ExecutionResult memory openRes = d.router.executeOrder{value: openFee}(openId, pythBeforeData);
+        assertEq(uint256(openRes.status), uint256(OrderV3Types.LifecycleStatus.Executed));
+
+        // Non-guardian cannot trigger emergency containment.
+        bytes32 reasonHash = keccak256("incident-arb-one-drill");
+        bytes32 evidenceHash = keccak256("evidence-arb-one-drill");
+        vm.prank(TRADER);
+        vm.expectRevert(EmergencyPauseCoordinator.EmergencyPauseCoordinator__UnauthorizedGuardian.selector);
+        d.emergencyPauseCoordinator.triggerFullContainment(reasonHash, evidenceHash);
+
+        // Guardian triggers full containment: pauses router risk-on, housePool, and LP epoch settlement atomically.
+        vm.prank(GUARDIAN);
+        uint64 cutoff = d.emergencyPauseCoordinator.triggerFullContainment(reasonHash, evidenceHash);
+        assertEq(cutoff, openId, "riskOffOrderCutoff captures last committed order id");
+        assertTrue(OrderRouterAdmin(d.routerAdmin).paused(), "router paused");
+        assertTrue(d.housePool.paused(), "housePool paused");
+        assertTrue(d.housePool.lpEpochSettlementPaused(), "LP epoch settlement paused");
+
+        // While paused: new opens revert, and guardian cannot self-unpause.
+        OrderV3Types.OrderRequest memory blockedOpen =
+            _openRequest(keccak256("arb-one-paused-open"), CfdTypes.Side.LONG, POSITION_SIZE, 2000e6, validTarget);
+        vm.prank(FLAT_TRADER);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        d.router.commitOrder(blockedOpen);
+
+        vm.prank(GUARDIAN);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, GUARDIAN));
+        OrderRouterAdmin(d.routerAdmin).unpause();
+
+        vm.prank(GUARDIAN);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, GUARDIAN));
+        d.housePool.unpause();
+
+        // While paused: existing traders can still commit & execute risk-off closes on real signed Pyth `after` and
+        // withdraw real Paxos USDG.
+        vm.warp(pythAfterTime - 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        OrderV3Types.OrderRequest memory riskOffClose =
+            _closeRequest(keccak256("arb-one-pause-close"), CfdTypes.Side.LONG, POSITION_SIZE, type(uint32).max);
+        vm.prank(TRADER);
+        uint64 closeId = d.router.commitOrder(riskOffClose);
+
+        vm.warp(pythAfterTime);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 closeFee = d.router.pletherOracle().getOrderExecutionFee(pythAfterData);
+        vm.prank(KEEPER);
+        OrderV3Types.ExecutionResult memory closeRes = d.router.executeOrder{value: closeFee}(closeId, pythAfterData);
+        assertEq(uint256(closeRes.status), uint256(OrderV3Types.LifecycleStatus.Executed), "risk-off close executed");
+        (uint256 sizeAfter,,,,,,) = d.engine.positions(TRADER);
+        assertEq(sizeAfter, 0, "trader exited position while paused");
+
+        uint256 traderFree = d.clearinghouse.balanceAssets(TRADER);
+        assertGt(traderFree, 0);
+        vm.prank(TRADER);
+        d.clearinghouse.withdrawMargin(traderFree);
+        assertEq(IERC20(USDG).balanceOf(TRADER), traderFree, "trader withdrew real USDG while paused");
+
+        // Safe multisig unpauses all three gates.
+        vm.startPrank(MULTISIG_OWNER);
+        OrderRouterAdmin(d.routerAdmin).unpause();
+        d.housePool.unpause();
+        d.housePool.unpauseLpEpochSettlement();
+        vm.stopPrank();
+        assertFalse(OrderRouterAdmin(d.routerAdmin).paused(), "router unpaused");
+        assertFalse(d.housePool.paused(), "housePool unpaused");
+        assertFalse(d.housePool.lpEpochSettlementPaused(), "LP epoch settlement unpaused");
+
+        // After Safe unpause, fresh risk-increasing opens execute cleanly on real signed Pyth `friday-opening`.
+        vm.warp(pythFriOpenTime - 2);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 postUnpauseTarget = (d.engine.lastMarkPrice() * (10_000 - 300)) / 10_000;
+        OrderV3Types.OrderRequest memory resumedOpen = _openRequest(
+            keccak256("arb-one-resumed-open"), CfdTypes.Side.LONG, POSITION_SIZE, 2000e6, postUnpauseTarget
+        );
+        vm.prank(FLAT_TRADER);
+        uint64 resumedId = d.router.commitOrder(resumedOpen);
+
+        vm.warp(pythFriOpenTime);
+        vm.roll(vm.getBlockNumber() + 1);
+        uint256 resumedFee = d.router.pletherOracle().getOrderExecutionFee(pythFriOpenData);
+        vm.prank(KEEPER);
+        OrderV3Types.ExecutionResult memory resumedRes =
+            d.router.executeOrder{value: resumedFee}(resumedId, pythFriOpenData);
+        assertEq(
+            uint256(resumedRes.status), uint256(OrderV3Types.LifecycleStatus.Executed), "post-unpause open executed"
+        );
     }
 
     // --- Internal helpers ---
