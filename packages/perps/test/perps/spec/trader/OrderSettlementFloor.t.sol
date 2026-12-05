@@ -380,15 +380,6 @@ contract OrderSettlementFloorTest is SourceBoundBountyFixture {
         }
     }
 
-    function test_AdmissionAwareClosePreviewsRejectPositiveMinimum() public {
-        CfdClosePreview preview = new CfdClosePreview();
-        OrderV3Types.OrderRequest memory r = _request();
-        r.isClose = true;
-        r.marginDelta = 0;
-        vm.expectRevert(IOrderRouterErrors.OrderRouter__SettlementFloorUnsupported.selector);
-        preview.previewClose(address(engine), BOUNTY_TRADER, r, BOUNTY_KEEPER, BOUNTY_PRICE);
-    }
-
     function test_GasWithdrawWithoutFloor() public {
         vm.prank(BOUNTY_TRADER);
         uint256 gasBefore = gasleft();
@@ -510,6 +501,25 @@ contract OrderSettlementFloorTest is SourceBoundBountyFixture {
         assertGt(engineAccountLens.getWithdrawableAssets(BOUNTY_TRADER), 0);
         vm.prank(BOUNTY_TRADER);
         clearinghouse.withdrawMargin(1e6);
+    }
+
+}
+
+/// @notice Separated so embedding `CfdClosePreview` initcode does not push `OrderSettlementFloorTest` past solc's Yul tag limit.
+contract OrderSettlementFloorClosePreviewTest is SourceBoundBountyFixture {
+
+    function setUp() public override {
+        super.setUp();
+        _fundTrader(BOUNTY_TRADER, 1000e6);
+    }
+
+    function test_AdmissionAwareClosePreviewsRejectPositiveMinimum() public {
+        CfdClosePreview preview = new CfdClosePreview();
+        OrderV3Types.OrderRequest memory r = _bountyRequest(CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
+        r.bounds.minPostSettlementBalanceAssets = 700e6;
+        r.bounds.maxGrossAccountDebitAssets = 200e6;
+        vm.expectRevert(IOrderRouterErrors.OrderRouter__SettlementFloorUnsupported.selector);
+        preview.previewClose(address(engine), BOUNTY_TRADER, r, BOUNTY_KEEPER, BOUNTY_PRICE);
     }
 
 }

@@ -20,18 +20,12 @@ library MarketCalendarLib {
     /// @dev New York returns to standard time at 02:00 local daylight time (06:00 UTC).
     uint256 internal constant NEW_YORK_DST_END_UTC = 6 hours;
 
-    /// @notice Returns recurring market-calendar regimes and governance-configured holiday restrictions.
+    /// @notice Returns recurring weekend market-calendar regimes.
     /// @param timestamp Timestamp to classify.
-    /// @param todayOverride Whether this UTC day has all-day FAD and freezing before 17:00 New York.
-    /// @param tomorrowOverride Whether the following UTC day has an override; affects only the FAD runway.
-    /// @param fadRunwaySeconds Look-ahead interval before an overridden following UTC day.
     /// @return fadWindow Whether FAD controls are active.
     /// @return oracleFrozen Whether frozen-oracle policy is active.
     function marketStatus(
-        uint256 timestamp,
-        bool todayOverride,
-        bool tomorrowOverride,
-        uint256 fadRunwaySeconds
+        uint256 timestamp
     ) internal pure returns (bool fadWindow, bool oracleFrozen) {
         (uint256 dayOfWeek, uint256 secondOfDay) = _dayAndSecond(timestamp);
 
@@ -46,16 +40,6 @@ library MarketCalendarLib {
             uint256 marketBoundary = newYorkMarketBoundary(timestamp, dayOfWeek);
             fadWindow = secondOfDay < marketBoundary + FAD_LAG;
             oracleFrozen = secondOfDay < marketBoundary;
-        }
-
-        if (todayOverride) {
-            fadWindow = true;
-            // Holiday freezing ends at the FX reopen, while recurring weekend closures remain in force.
-            oracleFrozen = oracleFrozen || secondOfDay < newYorkMarketBoundary(timestamp, dayOfWeek);
-        }
-        if (!fadWindow && fadRunwaySeconds != 0 && tomorrowOverride) {
-            uint256 secondsUntilTomorrow = SECONDS_PER_DAY - secondOfDay;
-            fadWindow = secondsUntilTomorrow <= fadRunwaySeconds;
         }
     }
 

@@ -78,7 +78,7 @@ contract ArbitrumSepoliaReleaseEngine is CfdEngine {
         CfdTypes.RiskParams memory riskParams_,
         uint256 frozenCloseSpreadBps_
     ) CfdEngine(settlementToken_, clearinghouse_, capPrice_, riskParams_, frozenCloseSpreadBps_) {
-        minOpenSlippageToleranceBps = 25;
+        minOpenSlippageToleranceBps = 5;
         fadRunwaySeconds = 10 minutes;
     }
 
@@ -260,7 +260,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         );
         require(
             deployed.housePoolRedemptionMathSidecar.implementationId()
-                == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+                == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "HousePool redemption math sidecar ID mismatch"
         );
         deployed.housePool = new ArbitrumSepoliaReleaseHousePool(
@@ -482,7 +482,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         OrderRouterAdmin routerAdmin
     ) internal view {
         CfdEngine engine = CfdEngine(address(housePool.ENGINE()));
-        require(engine.minOpenSlippageToleranceBps() == 25, "Initial minimum open slippage tolerance mismatch");
+        require(engine.minOpenSlippageToleranceBps() == 5, "Initial minimum open slippage tolerance mismatch");
         require(engine.fadRunwaySeconds() == 10 minutes, "Initial FAD runway mismatch");
         require(CfdEngineAdmin(engine.admin()).riskConfigActivationTime() == 0, "Unexpected initial Engine proposal");
         require(housePool.maxSeniorExposureAssets() == 40_000_000e6, "Initial maximum senior exposure mismatch");

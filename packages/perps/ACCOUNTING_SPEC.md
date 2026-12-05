@@ -294,7 +294,13 @@ baseWithdrawalReservedAssets = C + L + B + Rplus
 freeAssets = max(P - withdrawalReservedAssets, 0)
 ```
 
-HousePool adds pending claimant assets and `unassignedAssets` to the base reserve before calculating free cash.
+HousePool adds `unassignedAssets`, freshly queued (unreconciled) pending claimant inflows, and only the
+non-overlapping portion of already-reconciled deferred pending claimant residuals exceeding `C + Rplus + max(-Delta, 0)`
+to the base reserve before calculating LP withdrawal free cash. This preserves full protection for fresh inflows,
+unassigned owner reserves, and any residual whose deferring liability later clears before reconciliation, while
+preventing deferred claimant residuals from double-reserving the same trader claims, refundable positive VPI, or
+adverse-mark liabilities that deferred them. Live engine-settlement fee top-up checks (`getSettlementFreeAssets`)
+conservatively continue to reserve the full pending claimant buckets (`getSettlementFreeAssets <= freeAssets`).
 The Engine supplies `B` as `supplementalReservedAssets` and the VPI totals as separate snapshot fields.
 
 Rule:
@@ -388,10 +394,12 @@ historical deposits. `seniorHighWaterMark` records the Senior entitlement that f
 loss. With both tranches owned, reconciliation applies these rules:
 
 1. Checkpoint the elapsed Senior coupon as a transfer from Junior principal to Senior principal.
-2. Compare terminal equity, excluding reserved pending claimant inflows and `unassignedAssets`, with total principal.
-3. Charge a shortfall to Junior first, then Senior. Losses do not reduce the Senior high-water mark.
+2. Compare realized terminal equity — excluding reserved pending claimant inflows, `unassignedAssets`, and any
+   positive unrealized `terminalLpPriceDeltaAssets` — with total principal.
+3. Charge a realized shortfall to Junior first, then Senior. Losses do not reduce the Senior high-water mark.
 4. Apply settleable pending recapitalization to the remaining Senior recovery gap, leaving any excess unassigned.
-5. Route ordinary positive surplus to any remaining Senior recovery gap, then to Junior.
+5. Route ordinary positive surplus (including positive unrealized `terminalLpPriceDeltaAssets`) to any remaining
+   Senior recovery gap, then to Junior.
 6. Route settleable pending trading revenue last under the same Senior-first revenue rules. Reserving pending value
    in step 2 prevents counting it twice.
 
@@ -1391,6 +1399,8 @@ Allowed while degraded:
 - closes,
 - liquidations,
 - mark updates,
+- unencumbered free-cash trader withdrawals that satisfy the normal open-position health, freshness, carry, and VPI-reserve checks,
+- cancellation of unfinalized pending Junior and Senior LP deposit requests (releasing Senior reservations),
 - recapitalization,
 - owner action to clear the mode after solvency is genuinely restored.
 
@@ -1398,7 +1408,7 @@ Blocked while degraded:
 
 - new opens,
 - other risk-increasing modifications,
-- trader withdrawals while the account has a live position,
+- new LP deposit requests,
 - new LP epoch settlement, including redemption funding and deposit activation.
 
 Already-funded LP claims remain claimable from vault escrow; they no longer depend on pool withdrawal capacity.

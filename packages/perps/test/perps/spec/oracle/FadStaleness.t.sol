@@ -163,7 +163,12 @@ contract FadStalenessTest is BasePerpTest {
         uint256[] memory timestamps
     ) internal {
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = timestamps;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](timestamps.length);
+        for (uint256 i; i < timestamps.length; ++i) {
+            uint64 dayStart = uint64((timestamps[i] / 1 days) * 1 days);
+            config.marketClosures[i] =
+                ICfdEngineAdminHost.MarketClosure({startTime: dayStart, endTime: dayStart + 21 hours});
+        }
         _setCalendarConfig(config);
     }
 
@@ -171,7 +176,7 @@ contract FadStalenessTest is BasePerpTest {
         uint256[] memory
     ) internal {
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](0);
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](0);
         _setCalendarConfig(config);
     }
 
@@ -242,14 +247,14 @@ contract FadStalenessTest is BasePerpTest {
 
     function test_FadWindow_ExcessStaleness_CloseGracefullyCancelled() public {
         _startRecordingLogs();
-        _setFadMaxStaleness(3600);
+        uint256 staleSaturday = SATURDAY_NOON + 7 days;
         mockPyth.setAllPrices(feedIds, int64(80_000_000), int32(-8), SATURDAY_NOON - 4 days);
 
-        vm.warp(SATURDAY_NOON);
+        vm.warp(staleSaturday);
         vm.prank(alice);
         router.commitOrder(CfdTypes.Side.LONG, 10_000 * 1e18, 0, 0, true);
 
-        vm.warp(SATURDAY_NOON + 50);
+        vm.warp(staleSaturday + 50);
         bytes[] memory empty = _pythUpdateData();
         vm.roll(block.number + 1);
         vm.expectPartialRevert(IPletherOracle.PletherOracle__StalePrice.selector);
@@ -294,10 +299,10 @@ contract FadStalenessTest is BasePerpTest {
 
     function test_FadWindow_Liquidation_ExcessStaleness_Reverts() public {
         _startRecordingLogs();
-        _setFadMaxStaleness(3600);
+        uint256 staleSaturday = SATURDAY_NOON + 7 days;
         mockPyth.setAllPrices(feedIds, int64(86_000_000), int32(-8), SATURDAY_NOON - 4 days);
 
-        vm.warp(SATURDAY_NOON);
+        vm.warp(staleSaturday);
         bytes[] memory empty = _pythUpdateData();
         address aliceAccount = alice;
 
@@ -327,14 +332,14 @@ contract FadStalenessTest is BasePerpTest {
 
     function test_FadBatch_ExcessStaleness_FrozenReverts() public {
         _startRecordingLogs();
-        _setFadMaxStaleness(3600);
+        uint256 staleSaturday = SATURDAY_NOON + 7 days;
         mockPyth.setAllPrices(feedIds, int64(80_000_000), int32(-8), SATURDAY_NOON - 4 days);
 
-        vm.warp(SATURDAY_NOON);
+        vm.warp(staleSaturday);
         vm.prank(alice);
         router.commitOrder(CfdTypes.Side.LONG, 5000 * 1e18, 0, 0, true);
 
-        vm.warp(SATURDAY_NOON + 50);
+        vm.warp(staleSaturday + 50);
         bytes[] memory empty = _pythUpdateData();
         vm.expectPartialRevert(IPletherOracle.PletherOracle__StalePrice.selector);
         vm.roll(block.number + 1);
@@ -419,9 +424,9 @@ contract FadStalenessTest is BasePerpTest {
 
     function test_Admin_SetFadMaxStaleness() public {
         _startRecordingLogs();
-        assertEq(engine.fadMaxStaleness(), 3 days);
-        _setFadMaxStaleness(5 days);
         assertEq(engine.fadMaxStaleness(), 5 days);
+        _setFadMaxStaleness(7 days);
+        assertEq(engine.fadMaxStaleness(), 7 days);
     }
 
     function test_Admin_SetFadMaxStaleness_ZeroReverts() public {
@@ -434,11 +439,11 @@ contract FadStalenessTest is BasePerpTest {
 
     function test_Admin_AddFadDays_NonOwner_Reverts() public {
         _startRecordingLogs();
-        uint256[] memory timestamps = new uint256[](1);
-        timestamps[0] = WEDNESDAY_NOON;
-
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = timestamps;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        uint64 dayStart = uint64((WEDNESDAY_NOON / 1 days) * 1 days);
+        config.marketClosures[0] =
+            ICfdEngineAdminHost.MarketClosure({startTime: dayStart, endTime: dayStart + 21 hours});
         vm.prank(alice);
         vm.expectRevert();
         engineAdmin.proposeCalendarConfig(config);
@@ -447,9 +452,9 @@ contract FadStalenessTest is BasePerpTest {
     function test_Admin_EmptyDays_Reverts() public {
         _startRecordingLogs();
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](0);
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](0);
         _setCalendarConfig(config);
-        assertEq(engine.fadDayOverrides(MONDAY_NOON / 86_400), false);
+        assertEq(engine.marketClosureCount(), 0);
     }
 
     function test_AdminFadDay_BlockedDuringFrozen() public {

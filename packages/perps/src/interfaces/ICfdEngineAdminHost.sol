@@ -28,15 +28,11 @@ interface ICfdEngineAdminHost {
         uint64 endTime;
     }
 
-    /// @notice FAD calendar override timestamps, deleverage runway, and scheduled market closures.
-    /// @param fadDayTimestamps Unix timestamps whose normalized UTC day numbers activate all-day FAD and add freezing
-    ///        only before that day's 17:00 New York boundary. Recurring weekend freezing still applies; duplicate
-    ///        normalized days are ignored by the engine.
-    /// @param fadRunwaySeconds Duration of FAD restrictions before an override day or scheduled closure starts.
+    /// @notice Scheduled market closures and pre-closure FAD runway.
+    /// @param fadRunwaySeconds Duration of FAD restrictions before a scheduled closure starts.
     /// @param marketClosures Scheduled closures ordered by start time with no overlaps. FAD also stays active for
     ///        5 minutes after each closure ends.
     struct EngineCalendarConfig {
-        uint256[] fadDayTimestamps;
         uint256 fadRunwaySeconds;
         MarketClosure[] marketClosures;
     }
@@ -57,9 +53,9 @@ interface ICfdEngineAdminHost {
         EngineRiskConfig calldata config
     ) external;
 
-    /// @notice Applies the finalized FAD calendar and scheduled closures.
-    /// @dev Callable only by the configured admin. Replaces the day overrides and closure intervals. Each day
-    ///      override is normalized to a Unix day number. The admin owns validation and timelock enforcement.
+    /// @notice Applies the finalized FAD runway and scheduled closures.
+    /// @dev Callable only by the configured admin. Replaces the scheduled closure intervals. The admin owns validation
+    ///      and timelock enforcement.
     /// @param config Calendar configuration to apply
     function applyCalendarConfig(
         EngineCalendarConfig calldata config

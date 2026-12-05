@@ -68,6 +68,8 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
     PythStructs.Price[] private _acceptedPrices;
     BasketPrice private _acceptedBasket;
     bool public hasAcceptedBasket;
+    /// @inheritdoc IPletherOracle
+    uint64 public override lastPoolReconcilePublishTime;
 
     /// @notice Maximum live order-execution and mark-refresh component age, in seconds.
     /// @dev Also bounds component publish-time divergence for current live order, mark, and PoolReconcile baskets.
@@ -514,7 +516,7 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
     /// @notice Returns whether the market calendar currently enables frozen-oracle policy.
     /// @dev Delegates to the engine's canonical calendar status. The normal frozen interval follows Pyth FX hours from
     ///      Friday 17:00 New York time until Sunday 17:00 New York time (exclusive), including US daylight-saving
-    ///      transitions. Day overrides and scheduled closure intervals can add freezing.
+    ///      transitions. Scheduled closure intervals can add freezing.
     /// @return Whether frozen-oracle policy is active at the current timestamp
     function isOracleFrozen() public view override returns (bool) {
         return engine.isOracleFrozen();
@@ -531,6 +533,12 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
         PolicySnapshot memory policy = _policyForMode(mode);
         BasketPrice memory basket = _resolveCurrentBasket(pythUpdateData, mode, policy);
         snapshot = _snapshotFromBasket(basket, policy, true);
+        if (
+            mode == PriceMode.PoolReconcile && !policy.oracleFrozen
+                && snapshot.publishTime > lastPoolReconcilePublishTime
+        ) {
+            lastPoolReconcilePublishTime = snapshot.publishTime;
+        }
         _refundExcess(refundRecipient, basket.pythFee);
     }
 
@@ -613,7 +621,7 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
             revert PletherOracle__InsufficientFee(msg.value, executionFunding);
         }
 
-        uint256 minPublishTime = uint256(request.commitTime) + minOrderSettlementDelay;
+        uint256 minPublishTime = _historicalMinPublishTime(request.commitTime);
         uint256 settlementDeadline = uint256(request.commitTime) + orderSettlementWindow;
         uint64 maxPublishTime = uint64(settlementDeadline < block.timestamp ? settlementDeadline : block.timestamp);
         if (minPublishTime <= maxPublishTime) {
@@ -1017,7 +1025,7 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
         if (!cache.hasHistoricalBasket) {
             return false;
         }
-        uint256 minPublishTime = uint256(commitTime) + minOrderSettlementDelay;
+        uint256 minPublishTime = _historicalMinPublishTime(commitTime);
         if (
             commitTime < cache.minReusableCommitTime || cache.oldestPublishTime < minPublishTime
                 || cache.publishTime < minPublishTime
@@ -1028,6 +1036,16 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
             return false;
         }
         return uint256(cache.publishTime) <= uint256(commitTime) + orderSettlementWindow;
+    }
+
+    function _historicalMinPublishTime(
+        uint64 commitTime
+    ) internal view returns (uint256 minPublishTime) {
+        minPublishTime = uint256(commitTime) + minOrderSettlementDelay;
+        uint256 reconcileFloor = lastPoolReconcilePublishTime;
+        if (reconcileFloor > minPublishTime) {
+            minPublishTime = reconcileFloor;
+        }
     }
 
     /// @dev Live PoolReconcile uses the order divergence limit independently of its Engine/HousePool age limit.

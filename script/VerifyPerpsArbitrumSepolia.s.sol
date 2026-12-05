@@ -48,7 +48,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
     uint256 internal constant RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS = 2500;
     uint256 internal constant RELEASE_BASKET_MAX_CONFIDENCE_RATIO_BPS = 25;
     uint256 internal constant RELEASE_MIN_ORDER_SETTLEMENT_DELAY = 2;
-    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 25;
+    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 5;
     uint256 internal constant RELEASE_FAD_RUNWAY_SECONDS = 10 minutes;
     uint256 internal constant RELEASE_JUNIOR_MAINTENANCE_FEE_APR_BPS = 0;
 
@@ -256,7 +256,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         );
         require(deployed.terminalNavBook.SIZE_QUANTUM() == 1e20, "Position quantum mismatch");
         require(
-            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "Redemption math implementation mismatch"
         );
 

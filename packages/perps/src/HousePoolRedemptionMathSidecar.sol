@@ -13,7 +13,7 @@ import {HousePoolWaterfallAccountingLib} from "@plether/perps/libraries/HousePoo
 ///      sidecar has no storage, privileged caller, upgrade path, or ability to mutate protocol state.
 contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
 
-    bytes32 internal constant IMPLEMENTATION_ID = keccak256("Plether.HousePoolRedemptionMathSidecar.v2");
+    bytes32 internal constant IMPLEMENTATION_ID = keccak256("Plether.HousePoolRedemptionMathSidecar.v3");
 
     /// @inheritdoc IHousePoolRedemptionMathSidecar
     function implementationId() external pure returns (bytes32) {
@@ -25,33 +25,33 @@ contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
         HousePoolPendingPreviewLib.PendingAccountingState calldata state,
         HousePoolAccountingLib.ReconcileSnapshot calldata snapshot,
         HousePoolPendingPreviewLib.ClaimantPendingBuckets calldata settleableClaimantBuckets,
+        uint256 freshClaimantAssets,
+        int256 terminalLpPriceDeltaAssets,
         uint256 seniorRateBps,
         uint256 couponElapsed,
         bool markFresh
     ) external pure returns (HousePoolPendingPreviewLib.PendingAccountingState memory pendingState) {
         pendingState = state;
-        uint256 allocatedAssets = HousePoolPendingPreviewLib.claimantBucketAssets(settleableClaimantBuckets);
         if (couponElapsed > 0 && pendingState.juniorSupply > 0) {
             (pendingState.waterfall,) =
                 HousePoolWaterfallAccountingLib.paySeniorCoupon(pendingState.waterfall, seniorRateBps, couponElapsed);
         }
-        uint256 claimedBeforeRecap = pendingState.waterfall.seniorPrincipal + pendingState.waterfall.juniorPrincipal;
+        uint256 claimedBeforeRecap;
         uint256 ordinaryRevenue;
         if (markFresh) {
-            uint256 distributable =
-                snapshot.distributable > allocatedAssets ? snapshot.distributable - allocatedAssets : 0;
-            uint256 distributableToClaims =
-                distributable > pendingState.unassignedAssets ? distributable - pendingState.unassignedAssets : 0;
-            if (distributableToClaims < claimedBeforeRecap) {
-                pendingState.waterfall = HousePoolWaterfallAccountingLib.absorbLoss(
-                    pendingState.waterfall, claimedBeforeRecap - distributableToClaims
-                );
-            } else {
-                ordinaryRevenue = distributableToClaims - claimedBeforeRecap;
-            }
+            (claimedBeforeRecap, ordinaryRevenue) = _applyMarkFreshLoss(
+                pendingState,
+                snapshot.distributable,
+                settleableClaimantBuckets,
+                freshClaimantAssets,
+                terminalLpPriceDeltaAssets
+            );
+        } else {
+            claimedBeforeRecap = pendingState.waterfall.seniorPrincipal + pendingState.waterfall.juniorPrincipal;
         }
 
-        // Losses precede the recap; the recap precedes ordinary gains so Senior's gap is filled only once.
+        // Realized losses precede the recap; the recap precedes ordinary and marked gains so Senior's gap is filled
+        // by owner recapitalization first rather than temporary unrealized marks.
         HousePoolPendingPreviewLib.applyClaimantRecapitalizationIntent(
             pendingState, settleableClaimantBuckets.recapitalizationAssets
         );
@@ -126,6 +126,44 @@ contract HousePoolRedemptionMathSidecar is IHousePoolRedemptionMathSidecar {
         return HousePoolRedemptionMathLib.maxSharesForNetBudget(
             budget, maxShares, principal, supply, virtualAssets, virtualShares, feeBps
         );
+    }
+
+    function _applyMarkFreshLoss(
+        HousePoolPendingPreviewLib.PendingAccountingState memory pendingState,
+        uint256 distributableSnapshot,
+        HousePoolPendingPreviewLib.ClaimantPendingBuckets calldata settleableClaimantBuckets,
+        uint256 freshClaimantAssets,
+        int256 terminalLpPriceDeltaAssets
+    ) private pure returns (uint256 claimedBeforeRecap, uint256 ordinaryRevenue) {
+        claimedBeforeRecap = pendingState.waterfall.seniorPrincipal + pendingState.waterfall.juniorPrincipal;
+        uint256 allocatedAssets = HousePoolPendingPreviewLib.claimantBucketAssets(settleableClaimantBuckets);
+        uint256 distributable = distributableSnapshot > allocatedAssets ? distributableSnapshot - allocatedAssets : 0;
+        uint256 distributableToClaims =
+            distributable > pendingState.unassignedAssets ? distributable - pendingState.unassignedAssets : 0;
+        // When settling pending recapitalization, exclude unrealized favorable price marks from pre-recap loss
+        // recognition so a temporary mark gain cannot mask realized Senior impairment and strand owner
+        // recapitalization in `unassignedAssets`. Only freshly queued inflows are subtracted from realized
+        // snapshot equity; already-deferred residuals settle out of unbooked gains and must not impair booked
+        // Senior principal backed by realized cash.
+        uint256 lossBasis = distributableToClaims;
+        if (settleableClaimantBuckets.recapitalizationAssets > 0 && terminalLpPriceDeltaAssets > 0) {
+            uint256 positiveMarkAssets = uint256(terminalLpPriceDeltaAssets);
+            uint256 realized =
+                distributableSnapshot > positiveMarkAssets ? distributableSnapshot - positiveMarkAssets : 0;
+            uint256 freshAllocated = freshClaimantAssets < allocatedAssets ? freshClaimantAssets : allocatedAssets;
+            realized = realized > freshAllocated ? realized - freshAllocated : 0;
+            realized = realized > pendingState.unassignedAssets ? realized - pendingState.unassignedAssets : 0;
+            if (realized < lossBasis) {
+                lossBasis = realized;
+            }
+        }
+        if (lossBasis < claimedBeforeRecap) {
+            pendingState.waterfall =
+                HousePoolWaterfallAccountingLib.absorbLoss(pendingState.waterfall, claimedBeforeRecap - lossBasis);
+            ordinaryRevenue = distributableToClaims - lossBasis;
+        } else {
+            ordinaryRevenue = distributableToClaims - claimedBeforeRecap;
+        }
     }
 
 }

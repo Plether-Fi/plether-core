@@ -92,7 +92,7 @@ size quantum.
 | Parameter | Contract | Guard |
 |-----------|----------|-------|
 | `EngineRiskConfig` (`riskParams`, `executionFeeBps`, `frozenCloseSpreadBps`, `settlementBufferBps`, `minOpenSlippageToleranceBps`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
-| `EngineCalendarConfig` (`fadDayTimestamps`, `fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
+| `EngineCalendarConfig` (`fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `EngineFreshnessConfig` (`fadMaxStaleness`, `engineMarkStalenessLimit`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `seniorRateBps` | `HousePool` | `onlyOwner`, 72-hour timelock |
 | `markStalenessLimit` | `HousePool` | `onlyOwner`, 72-hour timelock |
@@ -350,7 +350,7 @@ These are the highest-value properties an auditor should expect to hold.
 | Trader claim liabilities are senior | Trader claim balance remains a senior claim on pool liquidity until serviced; keeper bounties are not pool liabilities |
 | Explicit terminal deficit | Signed terminal liabilities above physical assets and collectible terminal receivables are persisted on fresh reconcile and block LP entry |
 | Claimant allocation once | Unchanged repeated reconciliation cannot re-reserve already credited backing; a bounded payout debit retires unsupported pending value at the next mark-valid stable canonical preview/reconcile without treating marked receivables as withdrawal cash |
-| Senior restoration once | Coupon and loss precede pending recapitalization, ordinary positive revenue follows it, and pending revenue is last; pending recapitalization fills the existing Senior recovery gap before later revenue can fill the same gap |
+| Senior restoration once | Coupon and realized loss (excluding unrealized favorable price marks) precede pending recapitalization, ordinary and marked positive gains follow it, and pending revenue is last; pending recapitalization fills the realized Senior recovery gap before later or unrealized favorable marks can mask or fill the same gap |
 
 ### Position and engine accounting
 
@@ -784,7 +784,10 @@ post-position equity and an inclusive maximum post-leverage. Zero is an actual z
 that is separately required nonzero cannot use zero; integrations use the field type's maximum to express no
 practical ceiling. In particular, a fresh external request, including an attached protection parent, must supply the
 current nonzero execution-config hash. Only Router-authenticated TP/SL triggered or retried close attempts use zero as
-the internal unpinned marker. A terminal full close skips only the post-position equity and leverage checks because no
+the internal unpinned marker. Fresh close orders must leave `minPostPositionEquityAssets` at zero and
+`maxPostLeverageBps` at `type(uint32).max`; nonzero equity floors or finite leverage ceilings revert at commit with
+`OrderRouter__ClosePositionBoundsUnsupported` (zero leverage still reverts as `OrderRouter__ZeroPostLeverageBound`).
+A terminal full close also skips post-position equity and leverage checks because no
 position survives. Gross account debit
 includes settlement value lost or charged, consumed trader-claim value, and the
 reserved execution bounty; post-settlement balance means total internal settlement custody, including locked value.
@@ -862,19 +865,15 @@ The protocol distinguishes two states around market closure:
 - `FAD window`: elevated margins and close-only risk policy while markets are still plausibly live,
 - `oracle frozen`: relaxed staleness and relaxed publish-ordering rules once feeds are genuinely offline.
 
-Governance overrides select UTC days. Each selected day keeps FAD active for its full UTC day, but adds frozen-oracle
-policy only from UTC midnight until that day's 17:00 New York boundary (exclusive), following US daylight-saving
-transitions. Recurring weekend freezing still applies, so a Friday override remains frozen through the weekend.
-Adjacent override days each use their own cutoff: outside recurring weekend freezing, the oracle unfreezes at each
-day's boundary and freezes again at the next overridden UTC midnight. Tomorrow's override and the configured runway
-extend FAD only.
-
-Governance can also configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
+Governance can configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
 `[startTime, endTime)`. The engine freezes pricing at the start and resumes live pricing at the end unless a
-weekend, day override, or another scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
+recurring weekend or another touching scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
 and stays active for 5 minutes after it ends. Fresh-price and publish-ordering requirements resume at reopening
-even while FAD remains active. Closures use the same timelocked replacement and configuration version as day
-overrides. Configure them from the basket feeds' published schedule. An absent or stale update does not start a freeze.
+even while FAD remains active. Configure closures from the basket feeds' published schedule; an absent or stale update
+does not start a freeze. `CfdEngineAdmin` decouples calendar and freshness safety via two hard invariants: no contiguous
+frozen window (touching closures merged with recurring weekends) may exceed `MAX_FROZEN_WINDOW` (4 days), and
+`fadMaxStaleness` must be at least `MIN_FAD_MAX_STALENESS` (5 days, default 5 days), guaranteeing at least 24 hours of
+pre-freeze mark headroom across any valid schedule (including Good Friday through Easter Monday).
 
 LP actions intentionally stay live across that split:
 
@@ -944,8 +943,9 @@ Security consequences:
   and oracle-frozen policy.
 
 Ordinary LP entry remains asynchronous: assets are funded into request escrow, a complete pending Junior deposit is
-cancellable before maturity, and an accepted Senior deposit is a firm commitment. Senior refunds require epoch
-rejection, projected terminal wipe, Senior impairment, a Pool entry pause, or an explicit LP settlement hold. Shares are
+cancellable before maturity, and an accepted Senior deposit is a firm commitment. Refunds for matured Junior or
+committed Senior deposits require epoch rejection, projected terminal wipe, Senior impairment, a Pool entry pause,
+Engine degraded mode, or (for Senior) an explicit LP settlement hold. Shares are
 minted only after synchronized `HousePool` settlement fixes the batch price. ERC-4626 `deposit` and `mint` only claim
 already activated shares. The one-hour cooldown is timestamped at that successful activation, not at claim. A claim is
 therefore an administrative transfer that propagates the source activation timestamp with
@@ -1024,7 +1024,8 @@ expiry or terminal cleanup.
 
 A margin top-up made while the account has pending orders becomes protected active pledge. It contributes to the
 live position's price equity and liquidation buffer. Open and increase orders exclude this part of the pledge when
-checking initial margin and caller-pinned equity or leverage bounds.
+checking initial margin and caller-pinned equity or leverage bounds; fresh close orders reject caller-pinned
+post-position equity and leverage bounds at commit so post-commit top-ups cannot toggle queued partial closes.
 
 A close can move unused protected pledge into the released top-up balance. Released top-ups stay locked while the
 account has pending orders, including after a full close with a queued follower. Closes and liquidations can collect

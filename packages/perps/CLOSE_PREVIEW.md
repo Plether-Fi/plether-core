@@ -85,7 +85,7 @@ A fresh public close needs a nonzero, unused client ID outside the protocol-rese
 
 `submitBy` must be at or after the reviewed timestamp. `executionWindowSeconds` must equal the Router's configured `maxExecutionWindowSeconds` (default 60 seconds); a mismatch reverts rather than being normalized. The submission cutoff cannot shorten this fixed execution lifetime. At execution, a LONG close accepts a price at or below its target; a SHORT close accepts a price at or above it. See [order timing](CANONICAL_ENTRYPOINTS.md#order-timing) for the delayed execution window.
 
-Set `maxExecutionBountyAssets = 0` for the zero-bounty close and `minPostSettlementBalanceAssets = 0`: positive settlement floors are unsupported on closes. Bounds are inclusive; zero maximum bounds are real zero allowances. Full closes skip residual equity/leverage checks during assessment, but fresh public requests still require a nonzero `maxPostLeverageBps`. Execution modes are enum values `None=0, Live=1, Fad=2, Frozen=3`; allowed-mode bits are `Live=1, Fad=2, Frozen=4`.
+Set `maxExecutionBountyAssets = 0` for the zero-bounty close, `minPostSettlementBalanceAssets = 0` (positive settlement floors are unsupported on closes), `minPostPositionEquityAssets = 0`, and `maxPostLeverageBps = type(uint32).max` (post-position equity and leverage bounds are unsupported on closes; zero `maxPostLeverageBps` still reverts as `OrderRouter__ZeroPostLeverageBound`). Bounds are inclusive; zero maximum bounds are real zero allowances. Execution modes are enum values `None=0, Live=1, Fad=2, Frozen=3`; allowed-mode bits are `Live=1, Fad=2, Frozen=4`.
 
 Partial closes must fund outstanding carry at commitment and meet commitment health checks. Execution independently requires a healthy residual position and collectible partial-close charges. Full closes have no residual-position health requirement. Both still require valid mark/price inputs and the user's other bounds.
 
@@ -98,6 +98,7 @@ The stored commitment mark must be nonzero with a nonzero timestamp; commitment 
 | `replayOrderId != 0` | Resume the existing order's lifecycle. No new assessment was produced. |
 | `OrderLifecycleBook__ClientIdConflict` | The same account/client ID is bound to different request contents. |
 | `OrderRouter__SettlementFloorUnsupported` | A fresh close requested a positive settlement floor. |
+| `OrderRouter__ClosePositionBoundsUnsupported` | A fresh close requested a positive `minPostPositionEquityAssets` or finite `maxPostLeverageBps`. |
 | `OrderRouter__SideMismatch`, `OrderRouter__CommitValidation(11)` | Side mismatch or a partial close below the minimum notional. A full close's dust exemption depends on the position used by that path. |
 | `CfdEngine__PartialCloseCarryUnfunded`, `CfdEngine__PartialCloseUnhealthy` | The proposed partial close fails a commitment carry/health check. |
 | `CfdEngine__TypedOrderFailure` | Execution planning rejected the proposed close; preserve category and code. |

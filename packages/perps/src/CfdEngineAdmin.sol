@@ -26,6 +26,10 @@ contract CfdEngineAdmin is Ownable2Step {
     uint256 public constant MAX_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 500;
     /// @notice Maximum number of scheduled closures in a calendar configuration.
     uint256 public constant MAX_MARKET_CLOSURES = 64;
+    /// @notice Maximum contiguous frozen span (scheduled closures merged with recurring weekends), in seconds.
+    uint256 public constant MAX_FROZEN_WINDOW = 4 days;
+    /// @notice Minimum oracle-frozen mark staleness limit, in seconds (leaves >= 24 h headroom above `MAX_FROZEN_WINDOW`).
+    uint256 public constant MIN_FAD_MAX_STALENESS = 5 days;
 
     /// @notice Engine host that receives finalized configuration.
     ICfdEngineAdminHost public immutable engine;
@@ -54,12 +58,16 @@ contract CfdEngineAdmin is Ownable2Step {
     error CfdEngineAdmin__TimelockNotReady();
     /// @notice Thrown when either proposed freshness duration is zero.
     error CfdEngineAdmin__ZeroStaleness();
+    /// @notice Thrown when proposed `fadMaxStaleness` is below `MIN_FAD_MAX_STALENESS`.
+    error CfdEngineAdmin__FrozenStalenessTooShort(uint256 fadMaxStaleness, uint256 minRequired);
     /// @notice Thrown when the proposed pre-FAD runway exceeds 24 hours.
     error CfdEngineAdmin__RunwayTooLong();
     /// @notice Thrown when the proposed calendar exceeds the scheduled closure limit.
     error CfdEngineAdmin__TooManyMarketClosures();
     /// @notice Thrown when a closure has no positive duration, is out of order, or overlaps its predecessor.
     error CfdEngineAdmin__InvalidMarketClosure(uint256 index);
+    /// @notice Thrown when a contiguous closure/weekend frozen span exceeds `MAX_FROZEN_WINDOW`.
+    error CfdEngineAdmin__FrozenWindowTooLong(uint256 duration, uint256 maxAllowed);
     /// @notice Thrown when a risk parameter, frozen-close spread, or settlement buffer violates accepted bounds.
     error CfdEngineAdmin__InvalidRiskParams();
     /// @notice Thrown when the execution fee is zero or exceeds 10,000 basis points.
@@ -162,10 +170,11 @@ contract CfdEngineAdmin is Ownable2Step {
         emit RiskConfigCancelled();
     }
 
-    /// @notice Stages a complete replacement calendar with day overrides, scheduled closures, and a FAD runway.
+    /// @notice Stages a complete replacement calendar with scheduled closures and a FAD runway.
     /// @dev Replaces any pending calendar proposal and resets its delay. The runway may be 0..86,400 seconds.
-    ///      Day override timestamps are floored to UTC day numbers on application. Scheduled closures must have
-    ///      positive duration and appear in chronological order. They may touch at endpoints but cannot overlap.
+    ///      Scheduled closures must have positive duration and appear in chronological order. They may touch at
+    ///      endpoints but cannot overlap, and no contiguous run (merged with recurring weekends) may exceed
+    ///      `MAX_FROZEN_WINDOW`.
     /// @param config Complete calendar configuration to stage.
     function proposeCalendarConfig(
         ICfdEngineAdminHost.EngineCalendarConfig calldata config
@@ -176,31 +185,42 @@ contract CfdEngineAdmin is Ownable2Step {
         if (config.marketClosures.length > MAX_MARKET_CLOSURES) {
             revert CfdEngineAdmin__TooManyMarketClosures();
         }
-        delete _pendingCalendarConfig.fadDayTimestamps;
-        _pendingCalendarConfig.fadDayTimestamps = config.fadDayTimestamps;
-        _pendingCalendarConfig.fadRunwaySeconds = config.fadRunwaySeconds;
-        delete _pendingCalendarConfig.marketClosures;
-        uint64 previousEnd;
+        uint64 previousEnd = 0;
+        uint256 runStart = 0;
+        uint256 runEnd = 0;
         for (uint256 i; i < config.marketClosures.length; ++i) {
             ICfdEngineAdminHost.MarketClosure calldata closure = config.marketClosures[i];
             if (closure.startTime >= closure.endTime || closure.startTime < previousEnd) {
                 revert CfdEngineAdmin__InvalidMarketClosure(i);
             }
-            _pendingCalendarConfig.marketClosures.push(closure);
             previousEnd = closure.endTime;
+            (uint256 start, uint256 end) = _expandWithWeekends(closure.startTime, closure.endTime);
+            if (i == 0 || start > runEnd) {
+                runStart = start;
+                runEnd = end;
+            } else if (end > runEnd) {
+                runEnd = end;
+            }
+            if (runEnd - runStart > MAX_FROZEN_WINDOW) {
+                revert CfdEngineAdmin__FrozenWindowTooLong(runEnd - runStart, MAX_FROZEN_WINDOW);
+            }
+        }
+        _pendingCalendarConfig.fadRunwaySeconds = config.fadRunwaySeconds;
+        delete _pendingCalendarConfig.marketClosures;
+        for (uint256 i; i < config.marketClosures.length; ++i) {
+            _pendingCalendarConfig.marketClosures.push(config.marketClosures[i]);
         }
         calendarConfigActivationTime = block.timestamp + TIMELOCK_DELAY;
         emit CalendarConfigProposed(config, calendarConfigActivationTime);
     }
 
     /// @notice Applies the pending full calendar replacement once its timelock has elapsed.
-    /// @dev Callable only by the current owner. Empty day and closure lists clear the configured entries. This clears
-    ///      both staged arrays and the activation time before the engine call. A revert rolls everything back.
+    /// @dev Callable only by the current owner. An empty closure list clears the configured entries. This clears
+    ///      the staged array and activation time before the engine call. A revert rolls everything back.
     ///      `calendarConfigActivationTime` is authoritative even if the staged runway scalar remains nonzero.
     function finalizeCalendarConfig() external onlyOwner {
         _requireTimelockReady(calendarConfigActivationTime);
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _pendingCalendarConfig;
-        delete _pendingCalendarConfig.fadDayTimestamps;
         delete _pendingCalendarConfig.marketClosures;
         calendarConfigActivationTime = 0;
         engine.applyCalendarConfig(config);
@@ -208,19 +228,18 @@ contract CfdEngineAdmin is Ownable2Step {
         emit CalendarConfigFinalized(config);
     }
 
-    /// @notice Immediately clears the staged calendar day and closure arrays and activation timestamp.
+    /// @notice Immediately clears the staged calendar closure array and activation timestamp.
     /// @dev Callable only by the current owner. This operation is idempotent and emits even if no proposal exists. The
     ///      staged runway scalar remains observable through `getPendingCalendarConfig`; an activation time of zero means
     ///      there is no active proposal.
     function cancelCalendarConfig() external onlyOwner {
-        delete _pendingCalendarConfig.fadDayTimestamps;
         delete _pendingCalendarConfig.marketClosures;
         calendarConfigActivationTime = 0;
         emit CalendarConfigCancelled();
     }
 
-    /// @notice Returns the staged calendar, including its day and closure arrays.
-    /// @dev After finalization or cancellation, both arrays are empty. Use `calendarConfigActivationTime` to check
+    /// @notice Returns the staged calendar, including its closure array.
+    /// @dev After finalization or cancellation, the closure array is empty. Use `calendarConfigActivationTime` to check
     ///      whether a proposal is active because the previous runway value can remain.
     /// @return config Stored calendar proposal data.
     function getPendingCalendarConfig() external view returns (ICfdEngineAdminHost.EngineCalendarConfig memory config) {
@@ -229,15 +248,19 @@ contract CfdEngineAdmin is Ownable2Step {
 
     /// @notice Validates and stages oracle-frozen and live cached-mark freshness limits.
     /// @dev Callable only by the current owner. Replaces any pending freshness proposal and resets its delay. Both limits
-    ///      must be nonzero seconds, with no admin-side maximum. `fadMaxStaleness` applies when the oracle is frozen, not
-    ///      throughout the entire FAD window. The live engine limit caps HousePool reconcile freshness and is combined
-    ///      with the pool limit by taking the tighter nonzero duration; router execution limits are configured separately.
+    ///      must be nonzero seconds, with `fadMaxStaleness >= MIN_FAD_MAX_STALENESS` and no admin-side maximum.
+    ///      `fadMaxStaleness` applies when the oracle is frozen, not throughout the entire FAD window. The live engine
+    ///      limit caps HousePool reconcile freshness and is combined with the pool limit by taking the tighter nonzero
+    ///      duration; router execution limits are configured separately.
     /// @param config Frozen-market and live engine freshness durations to validate and stage.
     function proposeFreshnessConfig(
         ICfdEngineAdminHost.EngineFreshnessConfig calldata config
     ) external onlyOwner {
         if (config.fadMaxStaleness == 0 || config.engineMarkStalenessLimit == 0) {
             revert CfdEngineAdmin__ZeroStaleness();
+        }
+        if (config.fadMaxStaleness < MIN_FAD_MAX_STALENESS) {
+            revert CfdEngineAdmin__FrozenStalenessTooShort(config.fadMaxStaleness, MIN_FAD_MAX_STALENESS);
         }
         pendingFreshnessConfig = config;
         freshnessConfigActivationTime = block.timestamp + TIMELOCK_DELAY;
@@ -275,6 +298,37 @@ contract CfdEngineAdmin is Ownable2Step {
         }
         if (block.timestamp < activationTime) {
             revert CfdEngineAdmin__TimelockNotReady();
+        }
+    }
+
+    /// @dev Expands a closure to include any overlapping or touching recurring weekend using the conservative
+    ///      `[Fri 21:00 UTC, Sun 22:00 UTC]` envelope so no DST math or sorting is needed.
+    function _expandWithWeekends(
+        uint256 start,
+        uint256 end
+    ) private pure returns (uint256 expandedStart, uint256 expandedEnd) {
+        uint256 sDay = start / 1 days;
+        uint256 sDow = (sDay + 4) % 7;
+        if (sDow == 5 && start >= sDay * 1 days + 21 hours) {
+            expandedStart = sDay * 1 days + 21 hours;
+        } else if (sDow == 6) {
+            expandedStart = (sDay - 1) * 1 days + 21 hours;
+        } else if (sDow == 0 && start <= sDay * 1 days + 22 hours) {
+            expandedStart = (sDay - 2) * 1 days + 21 hours;
+        } else {
+            expandedStart = start;
+        }
+
+        uint256 eDay = end / 1 days;
+        uint256 eDow = (eDay + 4) % 7;
+        if (eDow == 5 && end >= eDay * 1 days + 21 hours) {
+            expandedEnd = (eDay + 2) * 1 days + 22 hours;
+        } else if (eDow == 6) {
+            expandedEnd = (eDay + 1) * 1 days + 22 hours;
+        } else if (eDow == 0 && end < eDay * 1 days + 22 hours) {
+            expandedEnd = eDay * 1 days + 22 hours;
+        } else {
+            expandedEnd = end;
         }
     }
 

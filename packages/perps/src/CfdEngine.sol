@@ -136,13 +136,9 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     /// @notice One-time-configured router authorized to reserve bounties and execute orders and liquidations.
     address public orderRouter;
 
-    /// @notice Whether a Unix day number is configured as an all-day FAD override.
-    /// @dev The override adds frozen-oracle policy only before that day's 17:00 New York boundary.
-    mapping(uint256 => bool) public fadDayOverrides;
-    uint256[] private _fadOverrideDays;
     /// @notice Maximum accepted mark age during an oracle-frozen window, in seconds.
-    uint256 public fadMaxStaleness = 3 days;
-    /// @notice Look-ahead interval before an override day or a scheduled closure during which FAD restrictions begin.
+    uint256 public fadMaxStaleness = 5 days;
+    /// @notice Look-ahead interval before a scheduled closure during which FAD restrictions begin.
     uint256 public fadRunwaySeconds = 1 hours;
     /// @notice Engine component of the live cached-mark age limit, in seconds.
     /// @dev Live checks use this value when the HousePool bound is zero, otherwise the smaller of the two bounds.
@@ -724,25 +720,11 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     }
 
     /// @notice Applies the finalized calendar from the timelocked engine admin.
-    /// @dev Replaces both override sets. Day timestamps are normalized to Unix day numbers and duplicates are ignored.
-    ///      The admin validates scheduled closures and enforces the timelock.
-    /// @param config Complete day override and scheduled closure sets, and runway duration in seconds.
+    /// @dev Replaces the scheduled closure set and runway duration. The admin validates closures and enforces the timelock.
+    /// @param config Complete scheduled closure set and runway duration in seconds.
     function applyCalendarConfig(
         ICfdEngineAdminHost.EngineCalendarConfig calldata config
     ) external onlyAdmin {
-        uint256 oldLength = _fadOverrideDays.length;
-        for (uint256 i; i < oldLength; i++) {
-            uint256 day = _fadOverrideDays[i];
-            delete fadDayOverrides[day];
-        }
-        delete _fadOverrideDays;
-        for (uint256 i; i < config.fadDayTimestamps.length; i++) {
-            uint256 day = config.fadDayTimestamps[i] / 86_400;
-            if (!fadDayOverrides[day]) {
-                fadDayOverrides[day] = true;
-                _fadOverrideDays.push(day);
-            }
-        }
         fadRunwaySeconds = config.fadRunwaySeconds;
         delete marketClosures;
         for (uint256 i; i < config.marketClosures.length; ++i) {
@@ -772,7 +754,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     /// @notice Validates that a clearinghouse withdrawal leaves an open position sufficiently collateralized.
     /// @dev Callable only by the clearinghouse after its provisional balance debit. Flat accounts retain any pending
     ///      open's funded settlement minimum.
-    ///      Open positions require non-degraded mode and a fresh cached mark. Collectible carry is then realized, any
+    ///      Open positions require a fresh cached mark. Collectible carry is then realized, any
     ///      uncovered remainder blocks withdrawal. Negative lifetime VPI must remain fully reserve-backed, and price
     ///      equity must exceed the stricter of initial margin and the active maintenance/FAD requirement. Every
     ///      mutation rolls back if the enclosing withdrawal fails.
@@ -889,8 +871,8 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
 
     /// @notice Reports whether Friday Afternoon Deleverage restrictions are currently active.
     /// @dev The recurring window starts 10 minutes before Friday's 17:00 New York FX close and ends 5 minutes after
-    ///      Sunday's 17:00 New York FX open. FAD also covers override days, scheduled closures, the
-    ///      `fadRunwaySeconds` before either, and 5 minutes after a scheduled closure.
+    ///      Sunday's 17:00 New York FX open. FAD also covers scheduled closures, the `fadRunwaySeconds` before each
+    ///      closure, and 5 minutes after it ends.
     /// @return True during any applicable FAD window.
     function isFadWindow() public view returns (bool) {
         (bool fadWindow,) = _marketStatus();
@@ -899,9 +881,8 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
 
     /// @notice Reports whether the engine is in the oracle-frozen regime where freshness policy can be relaxed.
     /// @dev The recurring window is Friday 17:00 New York time through Sunday 16:59:59 New York time, following the
-    ///      US daylight-saving transition. An admin-configured override adds freezing from UTC midnight until that
-    ///      day's 17:00 New York boundary (exclusive). Scheduled closures freeze from their start until their end
-    ///      (exclusive). These intervals are combined with the recurring weekend, and FAD shoulders do not freeze.
+    ///      US daylight-saving transition. Scheduled closures freeze from their start until their end (exclusive).
+    ///      These intervals are combined with the recurring weekend, and FAD shoulders do not freeze.
     /// @return True during any applicable frozen-oracle window.
     function isOracleFrozen() public view returns (bool) {
         (, bool oracleFrozen) = _marketStatus();
@@ -913,14 +894,11 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
             return (false, false);
         }
         uint256 timestamp = block.timestamp;
-        uint256 today = timestamp / 86_400;
-        uint256 runway = fadRunwaySeconds;
-        (fadWindow, oracleFrozen) =
-            planner.marketCalendarStatus(timestamp, fadDayOverrides[today], fadDayOverrides[today + 1], runway);
+        (fadWindow, oracleFrozen) = planner.marketCalendarStatus(timestamp);
         if (oracleFrozen) {
             return (fadWindow, oracleFrozen);
         }
-        (bool closureFad, bool closureFrozen) = _scheduledClosureStatus(timestamp, runway);
+        (bool closureFad, bool closureFrozen) = _scheduledClosureStatus(timestamp, fadRunwaySeconds);
         return (fadWindow || closureFad, closureFrozen);
     }
 

@@ -132,8 +132,11 @@ library OrderV3Types {
     /// @dev Maximum values are inclusive and zero is a real zero allowance. Minimum values are inclusive.
     ///      `maxGrossAccountDebitAssets` covers settlement debit, trader-claim consumption, and the reserved bounty;
     ///      `minPostSettlementBalanceAssets` refers to total internal settlement custody, including locked value.
-    ///      Full closes skip the post-position equity and leverage checks; fresh public requests still require a
-    ///      nonzero `maxPostLeverageBps`. Execution modes use bits 1 (Live), 2 (Fad), and 4 (Frozen).
+    ///      Close orders reject nonzero `minPostPositionEquityAssets` and finite `maxPostLeverageBps` at commit;
+    ///      fresh public close requests must pass `minPostPositionEquityAssets == 0` and
+    ///      `maxPostLeverageBps == type(uint32).max` (zero still reverts as `OrderRouter__ZeroPostLeverageBound`).
+    ///      Full closes also skip post-position equity and leverage checks during assessment. Execution modes use
+    ///      bits 1 (Live), 2 (Fad), and 4 (Frozen).
     ///      Fresh requests must set `executionWindowSeconds` to the Router's configured `maxExecutionWindowSeconds`;
     ///      mismatches revert rather than being normalized. `submitBy` limits submission independently.
     struct ExecutionBounds {

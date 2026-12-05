@@ -73,9 +73,8 @@ contract CfdEngineAccountLens is ICfdEngineAccountLens {
     }
 
     /// @notice Estimates the same-state withdrawal ceiling under the engine's open-position risk policy.
-    /// @dev A flat account returns free settlement above any pending funded floor, without degraded-mode or freshness
-    ///      gating. For an
-    ///      open position, the estimate is zero in degraded mode, while any pending order exists for the account, with
+    /// @dev A flat account returns free settlement above any pending funded floor, without freshness gating. For an
+    ///      open position, the estimate is zero while any pending order exists for the account, with
     ///      no usable cached mark, after the applicable engine/HousePool freshness limit, when exact price-risk equity
     ///      does not exceed the active requirement, or when any carry remains uncovered, or when the negative-VPI
     ///      reserve is underfunded. The calculation hypothetically consumes stored plus elapsed carry from
@@ -106,9 +105,6 @@ contract CfdEngineAccountLens is ICfdEngineAccountLens {
                 }
             }
             return withdrawableAssets;
-        }
-        if (engineContract.degradedMode()) {
-            return 0;
         }
         if (OrderSettlementFloorLib.pendingHeadOrderId(engineContract.orderRouter(), account) != 0) {
             return 0;

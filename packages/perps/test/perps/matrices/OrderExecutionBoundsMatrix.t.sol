@@ -119,8 +119,8 @@ contract OrderExecutionBoundsMatrixTest is BasePerpTest {
                         _settlementFloorAdmission(row, twin, startingState);
                         continue;
                     }
-                    if (action == 3 && kind >= 8) {
-                        _fullCloseIgnoresPositionBounds(row, kind);
+                    if (action >= 2 && kind >= 8) {
+                        _closeRejectsPositionBounds(row, kind);
                         assertTrue(vm.revertToState(startingState));
                         continue;
                     }
@@ -684,17 +684,23 @@ contract OrderExecutionBoundsMatrixTest is BasePerpTest {
         vm.deleteStateSnapshot(startingState);
     }
 
-    function _fullCloseIgnoresPositionBounds(
+    function _closeRejectsPositionBounds(
         Row memory row,
         uint8 kind
     ) private {
-        OrderV3Types.OrderRequest memory request = _request(row);
-        if (kind == 8) {
-            request.bounds.minPostPositionEquityAssets = type(uint256).max;
-        } else {
-            request.bounds.maxPostLeverageBps = 1;
+        for (uint8 probe; probe < 2; probe++) {
+            OrderV3Types.OrderRequest memory request = _request(row);
+            if (kind == 8) {
+                request.bounds.minPostPositionEquityAssets = probe == 0 ? 1 : type(uint256).max;
+            } else {
+                request.bounds.maxPostLeverageBps = probe == 0 ? 1 : type(uint32).max - 1;
+            }
+            State memory before_ = _state();
+            vm.expectRevert(IOrderRouterErrors.OrderRouter__ClosePositionBoundsUnsupported.selector);
+            vm.prank(ACCOUNT);
+            router.commitOrder(request);
+            _assertCommitRollback(before_);
         }
-        _assertGolden(row, _execute(row, request, false, 0, 0));
     }
 
     function test_FullCloseStillRejectsZeroLeverageAtCommit() public {
