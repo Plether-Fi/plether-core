@@ -470,6 +470,7 @@ abstract contract BasePerpTest is RecordedOrderReceipts {
         uint256 price,
         uint256 depth
     ) internal {
+        uint64 nowTs = uint64(vm.getBlockTimestamp());
         vm.prank(address(router));
         engine.processOrderTyped(
             CfdTypes.Order({
@@ -477,15 +478,15 @@ abstract contract BasePerpTest is RecordedOrderReceipts {
                 sizeDelta: size,
                 marginDelta: margin,
                 targetPrice: price,
-                commitTime: uint64(block.timestamp),
-                commitBlock: uint64(block.number),
+                commitTime: nowTs,
+                commitBlock: uint64(vm.getBlockNumber()),
                 orderId: 0,
                 side: side,
                 isClose: false
             }),
             price,
             depth,
-            uint64(block.timestamp)
+            nowTs
         );
     }
 
@@ -524,7 +525,7 @@ abstract contract BasePerpTest is RecordedOrderReceipts {
                 marginDelta: 0,
                 targetPrice: 0,
                 commitTime: publishTime,
-                commitBlock: uint64(block.number),
+                commitBlock: uint64(vm.getBlockNumber()),
                 orderId: 0,
                 side: side,
                 isClose: true

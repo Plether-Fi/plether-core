@@ -30,7 +30,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         ICfdEngineAdminHost.EngineRiskConfig memory config = _engineRiskConfig();
         config.minOpenSlippageToleranceBps = toleranceBps;
         engineAdmin.proposeRiskConfig(config);
-        vm.warp(block.timestamp + 72 hours + 1);
+        vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
         engineAdmin.finalizeRiskConfig();
         if (refreshMark) {
             router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
@@ -119,7 +119,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         OrderV3Types.OrderRequest memory validLong = _openRequest(CfdTypes.Side.LONG, BOUNTY_SIZE, 250e6, lowPrice);
         vm.prank(BOUNTY_TRADER);
         uint64 longId = router.commitOrder(validLong);
-        vm.warp(block.timestamp + 2);
+        vm.warp(vm.getBlockTimestamp() + 2);
         vm.prank(BOUNTY_KEEPER);
         OrderV3Types.ExecutionResult memory longRes = router.executeOrder(longId, _mockPythUpdateData(lowPrice));
         assertEq(uint8(longRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
@@ -144,7 +144,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         OrderV3Types.OrderRequest memory validShort = _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, 250e6, highPrice);
         vm.prank(shortTrader);
         uint64 shortId = router.commitOrder(validShort);
-        vm.warp(block.timestamp + 2);
+        vm.warp(vm.getBlockTimestamp() + 2);
         vm.prank(BOUNTY_KEEPER);
         OrderV3Types.ExecutionResult memory shortRes = router.executeOrder(shortId, _mockPythUpdateData(highPrice));
         assertEq(uint8(shortRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
@@ -318,7 +318,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         OrderV3Types.OrderRequest memory rBand = _openRequest(CfdTypes.Side.LONG, BOUNTY_SIZE, bandMargin, lowPrice);
         vm.prank(BOUNTY_TRADER);
         uint64 id = router.commitOrder(rBand);
-        vm.warp(block.timestamp + 2);
+        vm.warp(vm.getBlockTimestamp() + 2);
         vm.prank(BOUNTY_KEEPER);
         OrderV3Types.ExecutionResult memory res = router.executeOrder(id, _mockPythUpdateData(highPrice));
         assertEq(uint8(res.status), uint8(OrderV3Types.LifecycleStatus.Executed));
@@ -364,8 +364,8 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
             sizeDelta: BOUNTY_SIZE,
             marginDelta: 250e6,
             targetPrice: highPrice,
-            commitTime: uint64(block.timestamp),
-            commitBlock: uint64(block.number),
+            commitTime: uint64(vm.getBlockTimestamp()),
+            commitBlock: uint64(vm.getBlockNumber()),
             orderId: 0,
             side: CfdTypes.Side.SHORT,
             isClose: false
@@ -394,7 +394,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         router.commitOrder(inc);
 
         // Letting cached mark go stale does NOT bypass the tolerance band.
-        vm.warp(block.timestamp + engine.engineMarkStalenessLimit() + 30);
+        vm.warp(vm.getBlockTimestamp() + engine.engineMarkStalenessLimit() + 30);
         OrderV3Types.OrderRequest memory staleTight =
             _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, 250e6, highPrice - 1);
         vm.expectRevert(
