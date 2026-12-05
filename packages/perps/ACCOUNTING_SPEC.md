@@ -294,7 +294,13 @@ baseWithdrawalReservedAssets = C + L + B + Rplus
 freeAssets = max(P - withdrawalReservedAssets, 0)
 ```
 
-HousePool adds pending claimant assets and `unassignedAssets` to the base reserve before calculating free cash.
+HousePool adds `unassignedAssets`, freshly queued (unreconciled) pending claimant inflows, and only the
+non-overlapping portion of already-reconciled deferred pending claimant residuals exceeding `C + Rplus + max(-Delta, 0)`
+to the base reserve before calculating LP withdrawal free cash. This preserves full protection for fresh inflows,
+unassigned owner reserves, and any residual whose deferring liability later clears before reconciliation, while
+preventing deferred claimant residuals from double-reserving the same trader claims, refundable positive VPI, or
+adverse-mark liabilities that deferred them. Live engine-settlement fee top-up checks (`getSettlementFreeAssets`)
+conservatively continue to reserve the full pending claimant buckets (`getSettlementFreeAssets <= freeAssets`).
 The Engine supplies `B` as `supplementalReservedAssets` and the VPI totals as separate snapshot fields.
 
 Rule:
