@@ -155,10 +155,16 @@ contract PerpClosePreviewParityInvariantTest is RecordedOrderReceipts {
         assertEq(size, 7900e18);
         assertEq(pledge, 0);
         assertEq(clearinghouse.liquidationReserveAssets(account), 7_110_511);
+        ICfdEngineTypes.ClosePreview memory zeroPledgeOneLot =
+            engineLens.previewClose(account, CfdTypes.SIZE_QUANTUM, 100_007_201);
+        assertFalse(zeroPledgeOneLot.valid, "Zero-pledge partial close cannot fund execution fee from free settlement");
+        // Add just enough ordinary pledge to fund the partial-close fee and 1-second carry while leaving residual
+        // pledge strictly below the $1 minimum liquidation bounty (and far below the $9 residual maintenance).
+        vm.prank(account);
+        engine.addMargin(account, 3_200_000);
         ICfdEngineTypes.ClosePreview memory oneLot =
             engineLens.previewClose(account, CfdTypes.SIZE_QUANTUM, 100_007_201);
         assertTrue(oneLot.valid);
-        assertEq(oneLot.remainingMargin, 0, "Reachable healthy pledge may be below the separate bounty reserve floor");
         _assertAllInvariants();
         _executeAndCheckClaimBackedPartialClose(account);
     }
@@ -167,7 +173,7 @@ contract PerpClosePreviewParityInvariantTest is RecordedOrderReceipts {
         address account
     ) internal {
         uint256 price = 100_007_201;
-        uint256 closeSize = 2000e18;
+        uint256 closeSize = 6700e18;
         vm.prank(account);
         uint64 orderId = router.commitOrder(CfdTypes.Side.LONG, closeSize, 0, price, true);
         vm.roll(block.number + 1);

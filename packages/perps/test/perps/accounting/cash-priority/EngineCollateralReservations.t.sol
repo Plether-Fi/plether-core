@@ -67,10 +67,13 @@ contract EngineCollateralReservationsTest is CfdEngineTestBase {
         uint256 committedBefore = clearinghouse.getLockedMarginBuckets(account).committedOrderMarginAssets;
         assertTrue(delta.valid, "Terminal close plan should remain executable");
         assertGt(delta.priceLossWrittenOffAssets, 0, "Adverse price loss must exceed the isolated PnL pledge");
-        assertGt(
+        assertEq(
             delta.actionCommittedMarginConsumedAssets,
             0,
-            "Only the independently assessed terminal action charge should reach committed margin"
+            "Full close must preserve queued committed order margin and waive any residual action charge"
+        );
+        assertGt(
+            delta.actionChargeWaivedAssets, 0, "Residual terminal action charge above eligible cash must be waived"
         );
         assertEq(
             delta.priceLossAssets,
@@ -81,9 +84,9 @@ contract EngineCollateralReservationsTest is CfdEngineTestBase {
         _close(account, CfdTypes.Side.LONG, 100_000 * 1e18, 103_000_000);
 
         assertEq(
-            committedBefore - clearinghouse.getLockedMarginBuckets(account).committedOrderMarginAssets,
-            delta.actionCommittedMarginConsumedAssets,
-            "Live FIFO consumption must equal the planned action-only committed-margin slice"
+            clearinghouse.getLockedMarginBuckets(account).committedOrderMarginAssets,
+            committedBefore,
+            "Live full close must leave queued committed order margin completely intact"
         );
         assertEq(
             terminalNavBook.curveHashOf(account),

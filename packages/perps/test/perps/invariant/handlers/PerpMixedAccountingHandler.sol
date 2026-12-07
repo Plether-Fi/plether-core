@@ -3466,13 +3466,15 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
         assertEq(orders.head(), closeId);
         assertEq(_free(0), 0);
         _refresh(140_000_002);
+        uint256 waivedBefore = waivedActionCharges;
         uint256 keeperBefore = expectedKeeper;
         executeHead(false);
         assertEq(traders[0].lots, 0);
-        assertEq(orders.order(first).remainingMargin, 0, "oldest committed margin fully consumed");
-        assertGt(orders.order(second).remainingMargin, 0, "newer committed margin retains unspent cash");
-        assertLt(orders.order(second).remainingMargin, 50e6, "next reservation partly consumed");
-        assertEq(uint8(orders.order(first).marginStatus), uint8(PendingOrderReferenceLedger.MarginStatus.Consumed));
+        assertEq(orders.order(first).remainingMargin, 25e6, "oldest committed margin stays intact");
+        assertEq(orders.order(second).remainingMargin, 50e6, "newer committed margin stays intact");
+        assertEq(uint8(orders.order(first).marginStatus), uint8(PendingOrderReferenceLedger.MarginStatus.Active));
+        assertEq(uint8(orders.order(second).marginStatus), uint8(PendingOrderReferenceLedger.MarginStatus.Active));
+        assertGt(waivedActionCharges, waivedBefore, "excess terminal action charge above eligible cash is waived");
         assertEq(orders.order(first).remainingBounty, 136_000);
         assertEq(orders.order(second).remainingBounty, 136_000);
         assertEq(expectedKeeper - keeperBefore, 0, "close leaves queued open bounties protected");
@@ -3480,7 +3482,8 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
         executeHead(false);
         assertEq(uint8(orders.order(first).reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
         executeHead(false);
-        assertEq(uint8(orders.order(second).reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
+        assertEq(uint8(orders.order(second).reason), uint8(OrderV3Types.TerminalReason.Executed));
+        assertEq(traders[0].lots, 17);
         assertEq(orders.liveCount(), 0);
         assertModel();
     }

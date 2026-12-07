@@ -68,7 +68,8 @@
     "perpsPublicLens": { "address": null, "runtimeCodeHash": null },
     "settlementMonitorLens": { "address": null, "runtimeCodeHash": null },
     "settlementMonitorLensSidecar": { "address": null, "runtimeCodeHash": null },
-    "emergencyPauseCoordinator": { "address": null, "runtimeCodeHash": null }
+    "emergencyPauseCoordinator": { "address": null, "runtimeCodeHash": null },
+    "revenueStreamer": { "address": null, "runtimeCodeHash": null }
   },
   "settlementToken": {
     "name": "Mock USDG",

@@ -103,9 +103,9 @@ contract FullCloseActionChargePlanTest is Test {
         CfdEnginePlanTypes.CloseDelta memory d = _plan(snap, PRICE, SIZE);
         assertTrue(d.valid);
         assertEq(d.actionReserveConsumedAssets, 1e6);
-        assertEq(d.actionCommittedMarginConsumedAssets, 3e6);
-        assertEq(d.actionChargeCollectedAssets, FEE);
-        assertEq(d.actionChargeWaivedAssets, 0);
+        assertEq(d.actionCommittedMarginConsumedAssets, 0);
+        assertEq(d.actionChargeCollectedAssets, 7e6);
+        assertEq(d.actionChargeWaivedAssets, 3e6);
     }
 
     function test_Close_NearFullCannotUseLiquidationReserveOrCommittedMargin() public view {

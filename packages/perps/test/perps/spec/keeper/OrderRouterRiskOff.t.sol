@@ -395,13 +395,18 @@ contract OrderRouterRiskOffTest is BasePerpTest {
 
     function test_RouterPreviewMatchesCleanupOfBothProtectedBalances() public {
         _open(ALICE, CfdTypes.Side.LONG, 100_000e18, 2000e6, MARK_PRICE);
-        uint64 closeId = _commitClose(ALICE, CfdTypes.Side.LONG, 50_000e18);
+        uint64 closeId = _commitClose(ALICE, CfdTypes.Side.LONG, 100_000e18);
+        uint64 reopenId = _commitOpen(ALICE, CfdTypes.Side.LONG, 50_000e18, 2000e6);
         uint64 openId = _commitOpen(ALICE, CfdTypes.Side.LONG, 10_000e18, 2000e6);
         vm.prank(ALICE);
-        engine.addMargin(ALICE, 12_000e6);
-        bytes[] memory closeUpdate = _mockPythUpdateData(MARK_PRICE);
+        engine.addMargin(ALICE, 6000e6);
+        bytes[] memory markUpdate = _mockPythUpdateData(MARK_PRICE);
         vm.prank(KEEPER);
-        router.executeOrder(closeId, closeUpdate);
+        router.executeOrder(closeId, markUpdate);
+        vm.prank(KEEPER);
+        router.executeOrder(reopenId, markUpdate);
+        vm.prank(ALICE);
+        engine.addMargin(ALICE, 6000e6);
         assertEq(_positionSize(ALICE), 50_000e18);
 
         (uint256 pledged, uint256 released) = clearinghouse.protectedTopUps(ALICE);

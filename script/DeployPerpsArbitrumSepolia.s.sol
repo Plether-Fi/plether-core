@@ -24,6 +24,7 @@ import {OrderRouterExecutionSidecar} from "@plether/perps/OrderRouterExecutionSi
 import {OrderRouterLiquidationBatchSidecar} from "@plether/perps/OrderRouterLiquidationBatchSidecar.sol";
 import {PerpsPublicLens} from "@plether/perps/PerpsPublicLens.sol";
 import {PletherOracle} from "@plether/perps/PletherOracle.sol";
+import {RevenueStreamer} from "@plether/perps/RevenueStreamer.sol";
 import {SettlementMonitorLens} from "@plether/perps/SettlementMonitorLens.sol";
 import {SettlementMonitorLensSidecar} from "@plether/perps/SettlementMonitorLensSidecar.sol";
 import {TerminalNavBookV2} from "@plether/perps/TerminalNavBookV2.sol";
@@ -217,6 +218,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         SettlementMonitorLens settlementMonitorLens;
         SettlementMonitorLensSidecar settlementMonitorLensSidecar;
         EmergencyPauseCoordinator emergencyPauseCoordinator;
+        RevenueStreamer revenueStreamer;
     }
 
     function run() external returns (DeployedContracts memory deployed) {
@@ -453,6 +455,26 @@ contract DeployPerpsArbitrumSepolia is Script {
         require(
             deployed.emergencyPauseCoordinator.ROUTER_ADMIN().pauser() == address(deployed.emergencyPauseCoordinator),
             "OrderRouterAdmin emergency coordinator mismatch"
+        );
+
+        deployed.revenueStreamer = new RevenueStreamer(address(deployed.housePool), deployer);
+        require(address(deployed.revenueStreamer).code.length > 0, "Revenue streamer has no code");
+        require(
+            address(deployed.revenueStreamer.HOUSE_POOL()) == address(deployed.housePool),
+            "Revenue streamer HousePool mismatch"
+        );
+        require(
+            address(deployed.revenueStreamer.SETTLEMENT_TOKEN()) == address(deployed.settlementToken),
+            "Revenue streamer settlement token mismatch"
+        );
+        require(deployed.revenueStreamer.owner() == deployer, "Revenue streamer owner mismatch");
+        require(deployed.revenueStreamer.keeper() == address(0), "Revenue streamer keeper must start disabled");
+        require(deployed.revenueStreamer.streamTotalAssets() == 0, "Revenue streamer must start empty");
+
+        deployed.housePool.setRevenueDistributor(address(deployed.revenueStreamer));
+        require(
+            deployed.housePool.revenueDistributor() == address(deployed.revenueStreamer),
+            "HousePool revenue distributor mismatch"
         );
 
         vm.stopBroadcast();
@@ -767,6 +789,8 @@ contract DeployPerpsArbitrumSepolia is Script {
         console.log(
             "LP epoch settlement paused:", deployed.emergencyPauseCoordinator.HOUSE_POOL().lpEpochSettlementPaused()
         );
+        console.log("RevenueStreamer:", address(deployed.revenueStreamer));
+        console.log("RevenueStreamer keeper:", deployed.revenueStreamer.keeper());
         console.log("Owner:", deployed.engineAdmin.owner());
     }
 

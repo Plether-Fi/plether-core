@@ -130,12 +130,12 @@ contract CloseReferenceMathTest is Test {
         assertEq(v.spendableActionConsumed, 1e6);
         assertEq(v.freeConsumed, 3e6);
         assertEq(v.releasedMarginConsumed, 3e6);
-        assertEq(v.committedMarginConsumed, 13e6);
-        assertEq(v.actionWaived, 0);
-        assertEq(v.remainingCash, 107e6);
+        assertEq(v.committedMarginConsumed, 0);
+        assertEq(v.actionWaived, 13e6);
+        assertEq(v.remainingCash, 120e6);
         assertEq(v.remainingFree, 0);
         assertEq(v.treasuryCredit, 3_200_000);
-        assertEq(v.poolCashAfter, 1_000_016_800_000);
+        assertEq(v.poolCashAfter, 1_000_003_800_000);
     }
 
     function test_ClawbackWithheldFromGainReleasesItsBackingExactlyOnce() public pure {
@@ -246,24 +246,24 @@ contract CloseReferenceMathTest is Test {
 
     function test_UnpaidCarrySharesEligibleTerminalCashButNeverConsumesBounties() public pure {
         CloseReferenceMath.Input memory x = _flatPriceFull();
-        x.liquidationReserve = 2e6;
+        x.liquidationReserve = 12e6;
         x.lifetimeVpi = -5e6;
         x.vpiReserve = 5e6;
         x.otherActionReserve = 1e6;
         x.committedMargin = 10e6;
         x.protectedBounty = 20e6;
-        x.cash = 38e6;
+        x.cash = 48e6;
         x.unpaidCarry = 11e6; // margin and ordinary free cash have already been exhausted by the collector
         CloseReferenceMath.Values memory v = CloseReferenceMath.calculate(x);
         assertTrue(v.valid);
         assertEq(v.actionAssessed, 19_200_000);
         assertEq(v.vpiConsumed, 5e6);
         assertEq(v.spendableActionConsumed, 1e6);
-        assertEq(v.freeConsumed, 2e6);
-        assertEq(v.committedMarginConsumed, 10e6);
+        assertEq(v.freeConsumed, 12e6);
+        assertEq(v.committedMarginConsumed, 0);
         assertEq(v.actionCash, 18e6);
         assertEq(v.actionWaived, 1_200_000);
-        assertEq(v.remainingCash, 20e6, "every remaining atom belongs to protected execution bounties");
+        assertEq(v.remainingCash, 30e6, "committed order margin and execution bounties stay protected");
         assertEq(v.remainingFree, 0);
         assertEq(v.treasuryCredit, 3_200_000);
         assertEq(v.poolCashAfter, 1_000_014_800_000);

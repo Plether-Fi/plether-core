@@ -53,6 +53,12 @@ interface ICfdEngineSettlementSidecar {
         address account
     ) external;
 
+    /// @notice Returns the open-admission revert code for queuing an open behind a full close of a live position.
+    /// @dev Mirrors withdrawal live-position health checks without mutating carry or checking mark staleness.
+    function queuedExitOpenRevertCode(
+        address account
+    ) external view returns (uint8);
+
     /// @notice Plans close commitment and realizes carry without reserving a bounty.
     function reserveCloseOrderExecutionBounty(
         address account,

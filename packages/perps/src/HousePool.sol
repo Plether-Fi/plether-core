@@ -145,6 +145,8 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     address public juniorVault;
     /// @notice Account authorized to pause deposits alongside the owner; may be the zero address.
     address public pauser;
+    /// @notice Account authorized to donate external revenue alongside the owner; may be the zero address.
+    address public override revenueDistributor;
     /// @notice Whether new LP epoch settlement is held by the dedicated emergency circuit breaker.
     bool public override lpEpochSettlementPaused;
 
@@ -392,6 +394,14 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         pauser = newPauser;
     }
 
+    /// @inheritdoc IHousePool
+    function setRevenueDistributor(
+        address newDistributor
+    ) external override onlyOwner {
+        emit RevenueDistributorUpdated(revenueDistributor, newDistributor);
+        revenueDistributor = newDistributor;
+    }
+
     /// @notice Pauses new deposit requests and defers deposit activation in both tranches.
     /// @dev Callable by the owner or dedicated pauser. Does not pause redemption funding, escrowed claims,
     ///      reconciliation, or trading.
@@ -591,6 +601,36 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         }
         accountedAssets += amount;
         emit ExcessAccounted(amount, accountedAssets);
+    }
+
+    /// @inheritdoc IHousePool
+    /// @dev Verifies exact balance increase so existing unsolicited excess cannot substitute for the incoming transfer.
+    ///      Pool liquidity does not affect flat carry, so this does not checkpoint the engine. Remains available while
+    ///      paused, frozen, or under an LP settlement hold. When both stored tranche principals are zero after a wipeout,
+    ///      queues claimant revenue continuity matching `recordClaimantInflow(..., Revenue, CashArrived)`.
+    function donateRevenue(
+        uint256 amountAssets
+    ) external override nonReentrant {
+        if (msg.sender != owner() && msg.sender != revenueDistributor) {
+            revert HousePool__Unauthorized();
+        }
+        if (amountAssets == 0) {
+            revert HousePool__ZeroAmount();
+        }
+        if (!isSeedLifecycleComplete()) {
+            revert HousePool__TradingActivationNotReady();
+        }
+        uint256 rawBefore = rawAssets();
+        settlementToken.safeTransferFrom(msg.sender, address(this), amountAssets);
+        if (rawAssets() != rawBefore + amountAssets) {
+            revert HousePool__UnexpectedTransferAmount();
+        }
+        accountedAssets += amountAssets;
+        if (seniorPrincipal + juniorPrincipal == 0) {
+            _recordPendingClaimantInflow(IHousePool.ClaimantInflowKind.Revenue, amountAssets);
+            freshlyQueuedClaimantAssets += amountAssets;
+        }
+        emit RevenueDonated(msg.sender, amountAssets, accountedAssets);
     }
 
     /// @notice Sweeps unsolicited settlement token that has not been accounted into protocol economics.

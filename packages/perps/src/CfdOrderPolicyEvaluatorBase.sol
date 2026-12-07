@@ -471,11 +471,10 @@ abstract contract CfdOrderPolicyEvaluatorBase {
                 delta.actionChargeAssessedAssets,
                 Math.saturatingSub(delta.pendingCarryAssets, delta.realizedCarryAssets)
             );
-            boundedGrossDebitAssets = baseGrossDebitAssets
-                + Math.min(
-                    delta.actionChargeCollectedAssets,
-                    Math.saturatingSub(boundedActionChargeAssets, delta.actionChargeWithheldAssets)
-                );
+            // Bound against assessed loss and non-carry action charges so post-commit top-ups or deposits cannot
+            // increase collected debits on an underwater close to trip maxGrossAccountDebitAssets.
+            boundedGrossDebitAssets = baseGrossDebitAssets + delta.priceLossWrittenOffAssets
+                + Math.saturatingSub(boundedActionChargeAssets, delta.actionChargeWithheldAssets);
             assessment.actionChargeAssessedAssets = _netOpenActionCharge(
                 delta.realizedCarryAssets, int256(delta.actionChargeAssessedAssets) - int256(delta.actionRebateAssets)
             );
@@ -553,6 +552,9 @@ abstract contract CfdOrderPolicyEvaluatorBase {
         CfdEnginePlanTypes.RawSnapshot memory snapshot,
         CfdEnginePlanTypes.CloseDelta memory delta
     ) private pure returns (uint256) {
+        if (!delta.deletePosition) {
+            return snapshot.protectedReleasedMarginAssets;
+        }
         uint256 carryFromPledge = Math.min(snapshot.position.margin, delta.realizedCarryAssets);
         uint256 releasedRemaining;
         {
@@ -563,10 +565,7 @@ abstract contract CfdOrderPolicyEvaluatorBase {
 
             uint256 releasedVpi = delta.vpiRebateReserveBeforeAssets - delta.vpiRebateReserveAfterAssets
                 - delta.vpiRebateReserveConsumedAssets;
-            uint256 freeForAction = freeBefore - carryFromFree + releasedVpi;
-            if (delta.deletePosition) {
-                freeForAction += delta.liquidationReserveReleaseAssets;
-            }
+            uint256 freeForAction = freeBefore - carryFromFree + releasedVpi + delta.liquidationReserveReleaseAssets;
             uint256 actionFromFreeAndProtected = delta.actionChargeCollectedAssets
                 - delta.vpiRebateReserveConsumedAssets - delta.actionReserveConsumedAssets
                 - delta.actionCommittedMarginConsumedAssets - delta.actionChargeFromReleasedMarginAssets;
