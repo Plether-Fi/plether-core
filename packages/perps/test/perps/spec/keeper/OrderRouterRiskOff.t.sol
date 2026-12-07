@@ -161,7 +161,7 @@ contract OrderRouterRiskOffTest is BasePerpTest {
         for (uint256 i; i < orderIds.length; ++i) {
             address account = address(uint160(0x10000 + i));
             _fundTrader(account, 2000e6);
-            orderIds[i] = _commitOpen(account, CfdTypes.Side.LONG, 10_000e18, 1000e6);
+            orderIds[i] = _commitOpen(account, CfdTypes.Side.LONG, 5000e18, 1000e6);
         }
         routerAdmin.pause();
         uint256 pythCallsBefore = baseMockPyth.updatePriceFeedsCallCount();

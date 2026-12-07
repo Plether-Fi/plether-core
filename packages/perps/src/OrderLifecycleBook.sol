@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
+import {CfdMath} from "@plether/perps/CfdMath.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
 import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
+import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderLifecycleBook} from "@plether/perps/interfaces/IOrderLifecycleBook.sol";
 import {IOrderRouterEmergencyAdmin} from "@plether/perps/interfaces/IOrderRouterEmergencyAdmin.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
+import {PositionRiskAccountingLib} from "@plether/perps/libraries/PositionRiskAccountingLib.sol";
 
 /// @dev Minimal Router surface used to keep execution-config hashing outside size-constrained Router bytecode.
 interface IOrderLifecycleRouterConfigView {
@@ -40,6 +44,10 @@ interface IOrderLifecycleEngineConfigView {
     function admin() external view returns (address);
 
     function protocolTreasury() external view returns (address);
+
+    function totalTraderClaimBalanceAssets() external view returns (uint256);
+
+    function totalPositiveVpiAccruedAssets() external view returns (uint256);
 
 }
 
@@ -139,6 +147,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         uint64 reserveCutoff;
         CfdTypes.Side reserveSide;
         bool reservesClose;
+        uint256 commitMaxSkewAssets;
     }
 
     /// @notice Ephemeral policy and identity required to authenticate terminal settlement.
@@ -167,7 +176,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     mapping(uint256 group => mapping(uint256 bucket => uint256[2] lotsBySide))[DEADLINE_LEVELS] private _lotsByDeadline;
 
     /// @inheritdoc IOrderLifecycleBook
-    function unexpiredOpenLots() external view override returns (uint256 longLots, uint256 shortLots) {
+    function unexpiredOpenLots() public view override returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _openReserveWindow;
         if (
             window.pendingCount == 0 || block.timestamp > window.latestDeadline
@@ -179,12 +188,65 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     }
 
     /// @inheritdoc IOrderLifecycleBook
-    function unexpiredCloseLots() external view override returns (uint256 longLots, uint256 shortLots) {
+    function unexpiredCloseLots() public view override returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _closeReserveWindow;
         if (window.pendingCount == 0 || block.timestamp > window.latestDeadline) {
             return (0, 0);
         }
         return _unexpiredLots(CLOSE_RESERVES, window.latestDeadline);
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
+    function pendingOpenSkewRevertCode(
+        CfdTypes.Side side,
+        uint256 additionalSizeDelta,
+        uint256 price
+    ) external view override returns (uint8) {
+        uint256 pendingSame;
+        uint256 closingOpp;
+        {
+            (uint256 openLong, uint256 openShort) = unexpiredOpenLots();
+            (uint256 closeLong, uint256 closeShort) = unexpiredCloseLots();
+            bool isLong = side == CfdTypes.Side.LONG;
+            pendingSame = isLong ? openLong : openShort;
+            closingOpp = isLong ? closeShort : closeLong;
+        }
+        if (pendingSame == 0 && closingOpp == 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+        }
+        uint256 projectedSkewLots;
+        {
+            (, uint256 sameOi,,) = ICfdEngineCore(ENGINE).sides(uint8(side));
+            (, uint256 oppOi,,) = ICfdEngineCore(ENGINE)
+                .sides(uint8(side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG));
+            uint256 sameLots = sameOi / CfdTypes.SIZE_QUANTUM;
+            uint256 addedLots = additionalSizeDelta / CfdTypes.SIZE_QUANTUM;
+            if (pendingSame > type(uint256).max - sameLots || addedLots > type(uint256).max - sameLots - pendingSame) {
+                return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+            }
+            uint256 projectedSame = sameLots + pendingSame + addedLots;
+            uint256 oppLots = Math.saturatingSub(oppOi / CfdTypes.SIZE_QUANTUM, closingOpp);
+            if (projectedSame <= oppLots) {
+                return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+            }
+            projectedSkewLots = projectedSame - oppLots;
+        }
+        if (price != 0 && projectedSkewLots > type(uint256).max / price) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+        }
+        return projectedSkewLots * price > _currentMaxSkewAssets()
+            ? uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+            : uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+    }
+
+    function _currentMaxSkewAssets() private view returns (uint256) {
+        uint256 netDepth = PositionRiskAccountingLib.computeNetPoolDepthAssets(
+            IHousePool(HOUSE_POOL).totalAssets(),
+            IOrderLifecycleEngineConfigView(ENGINE).totalTraderClaimBalanceAssets(),
+            IOrderLifecycleEngineConfigView(ENGINE).totalPositiveVpiAccruedAssets()
+        );
+        (, uint256 maxSkewRatio,,,,,,,,) = ICfdEngineCore(ENGINE).riskParams();
+        return Math.mulDiv(netDepth, maxSkewRatio, CfdMath.WAD);
     }
 
     function _unexpiredLots(
@@ -484,6 +546,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         effects.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
         effects.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
         _recordCommitment(orderId, effects);
+        pending.commitMaxSkewAssets = _currentMaxSkewAssets();
     }
 
     function recordCommitment(
@@ -671,6 +734,13 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         uint64 orderId
     ) external view override returns (bool) {
         return _pendingIntents[orderId].closeRequiresFullExit;
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
+    function openCommitMaxSkewAssets(
+        uint64 orderId
+    ) external view override returns (uint256) {
+        return _pendingIntents[orderId].commitMaxSkewAssets;
     }
 
     function _expandCommitment(

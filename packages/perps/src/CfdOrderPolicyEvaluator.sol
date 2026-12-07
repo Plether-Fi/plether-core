@@ -2,7 +2,6 @@
 pragma solidity 0.8.39;
 
 import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
-import {CfdMath} from "@plether/perps/CfdMath.sol";
 import {CfdOrderPolicyEvaluatorBase, ICfdOrderPolicyEngineView} from "@plether/perps/CfdOrderPolicyEvaluatorBase.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
@@ -18,7 +17,6 @@ import {IPletherOracle} from "@plether/perps/interfaces/IPletherOracle.sol";
 import {OpenOrderFundingLib} from "@plether/perps/libraries/OpenOrderFundingLib.sol";
 import {OracleFreshnessPolicyLib} from "@plether/perps/libraries/OracleFreshnessPolicyLib.sol";
 import {OrderFailurePolicyLib} from "@plether/perps/libraries/OrderFailurePolicyLib.sol";
-import {PositionRiskAccountingLib} from "@plether/perps/libraries/PositionRiskAccountingLib.sol";
 
 interface ICommittedPolicyRouter {
 
@@ -49,15 +47,12 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
                 account, request.side, request.sizeDelta, request.marginDelta, commitPrice, executionBountyAssets
             )
         );
-        // Pending opens reserve pool capacity immediately. Enforce pool-risk and numeric failures even on a stale mark.
+        // Pending opens reserve pool capacity immediately. Enforce opposing-position, pool-risk, and numeric failures
+        // even on a stale mark.
         if (OrderFailurePolicyLib.isPredictablyInvalidOpen(uint8(code), false)) {
             revert IOrderRouterErrors.OrderRouter__PredictableOpenInvalid(uint8(code));
         }
-        // An earlier queued close may remove the opposing position before execution.
-        if (
-            code != CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
-                && OrderFailurePolicyLib.isPredictablyInvalidOpen(uint8(code), true)
-        ) {
+        if (OrderFailurePolicyLib.isPredictablyInvalidOpen(uint8(code), true)) {
             uint64 markTime = engine.lastMarkTime();
             if (
                 markTime != 0
@@ -69,108 +64,34 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
             }
         }
 
-        _validateOpenCommitFunding(
-            engine,
-            account,
-            request,
-            commitPrice,
-            preview.vpiAssets,
-            code == CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
-        );
+        uint8 pendingSkewCode =
+            router.lifecycleBook().pendingOpenSkewRevertCode(request.side, request.sizeDelta, commitPrice);
+        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
+            revert IOrderRouterErrors.OrderRouter__PredictableOpenInvalid(pendingSkewCode);
+        }
+        _validateOpenCommitFunding(engine, request, commitPrice, preview.vpiAssets);
     }
 
     function _validateOpenCommitFunding(
         ICfdOrderPolicyEngineView engine,
-        address account,
         OrderV3Types.OrderRequest calldata request,
         uint256 commitPrice,
-        int256 previewVpiAssets,
-        bool isQueuedFlip
+        int256 previewVpiAssets
     ) private view {
-        // When a live opposing position is scheduled to close first, `previewOpen` stops at MUST_CLOSE_OPPOSING
-        // before quoting VPI. Quote the post-close VPI at `commitPrice` so underfunded flips fail at commit.
         CfdTypes.RiskParams memory riskParams = engine.riskParams();
-        int256 vpiAssets = isQueuedFlip
-            ? _queuedFlipVpiAssets(engine, account, request.side, request.sizeDelta, commitPrice, riskParams.vpiFactor)
-            : previewVpiAssets;
         uint256 notionalAssets = request.sizeDelta / CfdTypes.SIZE_QUANTUM * commitPrice;
         CfdEnginePlanTypes.OpenRevertCode fundingCode = OpenOrderFundingLib.validate(
             riskParams,
             engine.isFadWindow(),
             notionalAssets,
             notionalAssets * engine.executionFeeBps() / 10_000,
-            vpiAssets,
+            previewVpiAssets,
             request.marginDelta,
             request.bounds
         );
         if (fundingCode != CfdEnginePlanTypes.OpenRevertCode.OK) {
             revert IOrderRouterErrors.OrderRouter__PredictableOpenInvalid(uint8(fundingCode));
         }
-    }
-
-    function _queuedFlipVpiAssets(
-        ICfdOrderPolicyEngineView engine,
-        address account,
-        CfdTypes.Side side,
-        uint256 sizeDelta,
-        uint256 commitPrice,
-        uint256 vpiFactor
-    ) private view returns (int256) {
-        if (vpiFactor == 0 || commitPrice == 0) {
-            return 0;
-        }
-        uint256 price = commitPrice > engine.CAP_PRICE() ? engine.CAP_PRICE() : commitPrice;
-        uint256 netDepthAssets = PositionRiskAccountingLib.computeNetPoolDepthAssets(
-            IHousePool(engine.pool()).totalAssets(),
-            engine.totalTraderClaimBalanceAssets(),
-            engine.totalPositiveVpiAccruedAssets()
-        );
-        if (netDepthAssets == 0) {
-            return 0;
-        }
-        (bool fits, uint256 preSkewAssets, uint256 postSkewAssets) =
-            _queuedFlipSkewAssets(engine, account, side, sizeDelta, price);
-        if (!fits) {
-            return 0;
-        }
-        (bool valid, int256 vpiAssets) =
-            CfdMath.tryCalculateVPI(preSkewAssets, postSkewAssets, netDepthAssets, vpiFactor);
-        return valid ? vpiAssets : int256(0);
-    }
-
-    function _queuedFlipSkewAssets(
-        ICfdOrderPolicyEngineView engine,
-        address account,
-        CfdTypes.Side side,
-        uint256 sizeDelta,
-        uint256 price
-    ) private view returns (bool fits, uint256 preSkewAssets, uint256 postSkewAssets) {
-        (uint256 liveSize,,,, CfdTypes.Side liveSide,,) = engine.positions(account);
-        (, uint256 longOi,,) = engine.sides(uint256(CfdTypes.Side.LONG));
-        (, uint256 shortOi,,) = engine.sides(uint256(CfdTypes.Side.SHORT));
-        if (liveSide == CfdTypes.Side.LONG) {
-            longOi = longOi > liveSize ? longOi - liveSize : 0;
-        } else {
-            shortOi = shortOi > liveSize ? shortOi - liveSize : 0;
-        }
-        uint256 postLongOi = side == CfdTypes.Side.LONG ? longOi + sizeDelta : longOi;
-        uint256 postShortOi = side == CfdTypes.Side.SHORT ? shortOi + sizeDelta : shortOi;
-        if (postLongOi > type(uint256).max / price || postShortOi > type(uint256).max / price) {
-            return (false, 0, 0);
-        }
-        preSkewAssets = _absOiDiffAssets(longOi, shortOi, price);
-        postSkewAssets = _absOiDiffAssets(postLongOi, postShortOi, price);
-        fits = true;
-    }
-
-    function _absOiDiffAssets(
-        uint256 longOi,
-        uint256 shortOi,
-        uint256 price
-    ) private pure returns (uint256) {
-        uint256 longAssets = (longOi * price) / CfdMath.ASSETS_TO_TOKEN_SCALE;
-        uint256 shortAssets = (shortOi * price) / CfdMath.ASSETS_TO_TOKEN_SCALE;
-        return longAssets > shortAssets ? longAssets - shortAssets : shortAssets - longAssets;
     }
 
     function assessCommittedOrder(
@@ -217,11 +138,42 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
         snapshot.accountBuckets.totalLockedMarginAssets -= release;
         snapshot.accountBuckets.freeSettlementAssets += release;
         assessment = _assessSnapshot(context, order, pending.bounds, planner, snapshot, viewOrder.committedMarginAssets);
-        if (order.isClose && assessment.postPositionSize != 0 && book.closeRequiresFullExit(orderId)) {
+        if (order.isClose) {
+            if (assessment.postPositionSize != 0 && book.closeRequiresFullExit(order.orderId)) {
+                revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
+                    CfdEnginePlanTypes.ExecutionFailurePolicyCategory.UserInvalid,
+                    uint8(CfdEnginePlanTypes.CloseRevertCode.DUST_POSITION),
+                    true
+                );
+            }
+        } else {
+            _enforceCommittedSkewCap(
+                book.openCommitMaxSkewAssets(order.orderId), order, snapshot, context.currentOraclePrice
+            );
+        }
+    }
+
+    /// @dev Prevents post-commit pool depth growth (such as `settleLpEpoch`) from loosening a pending open's skew cap.
+    function _enforceCommittedSkewCap(
+        uint256 maxSkewAssets,
+        CfdTypes.Order memory order,
+        CfdEnginePlanTypes.RawSnapshot memory snapshot,
+        uint256 executionPrice
+    ) private pure {
+        if (maxSkewAssets == 0) {
+            return;
+        }
+        uint256 longLots = snapshot.longSide.openInterest / CfdTypes.SIZE_QUANTUM;
+        uint256 shortLots = snapshot.shortSide.openInterest / CfdTypes.SIZE_QUANTUM;
+        uint256 samePost =
+            (order.side == CfdTypes.Side.LONG ? longLots : shortLots) + order.sizeDelta / CfdTypes.SIZE_QUANTUM;
+        uint256 oppLots = order.side == CfdTypes.Side.LONG ? shortLots : longLots;
+        uint256 price = executionPrice > snapshot.capPrice ? snapshot.capPrice : executionPrice;
+        if (samePost > oppLots && (samePost - oppLots) * price > maxSkewAssets) {
             revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
-                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.UserInvalid,
-                uint8(CfdEnginePlanTypes.CloseRevertCode.DUST_POSITION),
-                true
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH),
+                false
             );
         }
     }

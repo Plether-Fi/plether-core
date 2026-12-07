@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
-import {ICfdEngineRiskParamsView} from "@plether/perps/interfaces/ICfdEngineRiskParamsView.sol";
+import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
@@ -25,6 +27,8 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
 
     uint256 private constant MAX_BULK_CLEANUP_IDS = 64;
     uint256 private constant CLEANUP_RETURN_GAS = 1_000_000;
+    // Covers integer-floor jitter across execution fee, pre-skew cost, post-skew cost, and peak-price estimation.
+    uint256 private constant CONCAVE_VPI_ROUNDING_SLACK_ASSETS = 3;
 
     /// @notice Settled receipt evidence does not match the risk-off or liquidation terminal reason.
     error OrderRecoverySidecar__InvalidSettledReason();
@@ -50,10 +54,10 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
     }
 
     function validateOpenToleranceBand(
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 commitPrice,
-        uint256 executionBountyAssets
+        uint64 orderId,
+        CfdTypes.Side side,
+        uint256 targetPrice,
+        uint256 commitPrice
     ) external view delegated {
         IOrderRouterExecutionHost host = IOrderRouterExecutionHost(address(this));
         ICfdEngineCore engine = ICfdEngineCore(host.engine());
@@ -72,95 +76,103 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
             highPrice = capPrice;
         }
 
-        if (request.side == CfdTypes.Side.LONG) {
-            if (request.targetPrice > lowPrice) {
+        if (side == CfdTypes.Side.LONG) {
+            if (targetPrice > lowPrice) {
                 revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(
-                    request.targetPrice, lowPrice
+                    targetPrice, lowPrice
                 );
             }
-        } else if (request.targetPrice < highPrice) {
-            revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(
-                request.targetPrice, highPrice
-            );
+        } else if (targetPrice < highPrice) {
+            revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(targetPrice, highPrice);
         }
 
         ICfdOrderPolicyEvaluator evaluator = ICfdOrderPolicyEvaluator(host.policyEvaluator());
-        (uint256 liveSize,,,, CfdTypes.Side liveSide,,) = engine.positions(account);
-        if (liveSize != 0 && liveSide != request.side) {
-            _validateQueuedFlipToleranceBand(
-                evaluator, engine, account, request, executionBountyAssets, lowPrice, highPrice
-            );
-            return;
-        }
-        _assessOpenToleranceBand(evaluator, engine, account, request, executionBountyAssets, lowPrice, highPrice);
-    }
-
-    function _validateQueuedFlipToleranceBand(
-        ICfdOrderPolicyEvaluator evaluator,
-        ICfdEngineCore engine,
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 executionBountyAssets,
-        uint256 lowPrice,
-        uint256 highPrice
-    ) private view {
-        uint256 feeBps = ICfdEngineRiskParamsView(address(engine)).executionFeeBps();
-        uint256 lots = request.sizeDelta / CfdTypes.SIZE_QUANTUM;
-        uint256 edgePrice = lowPrice;
-        for (uint256 i; i < 2; ++i) {
-            evaluator.validateOpenCommit(account, request, edgePrice, executionBountyAssets);
-            uint256 edgeNotional = lots * edgePrice;
-            if (edgeNotional > request.bounds.maxExecutionNotionalAssets) {
-                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
-                    OrderV3Types.ConstraintKind.ExecutionNotional,
-                    edgeNotional,
-                    request.bounds.maxExecutionNotionalAssets
-                );
-            }
-            uint256 edgeFee = (edgeNotional * feeBps) / 10_000;
-            if (edgeFee > request.bounds.maxExplicitFeesAssets) {
-                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
-                    OrderV3Types.ConstraintKind.ExplicitFees, edgeFee, request.bounds.maxExplicitFeesAssets
-                );
-            }
-            if (highPrice == lowPrice) {
-                break;
-            }
-            edgePrice = highPrice;
-        }
+        _assessOpenToleranceBand(
+            evaluator, IOrderLifecycleBook(host.lifecycleBook()), address(engine), orderId, side, lowPrice, highPrice
+        );
     }
 
     function _assessOpenToleranceBand(
         ICfdOrderPolicyEvaluator evaluator,
-        ICfdEngineCore engine,
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 executionBountyAssets,
+        IOrderLifecycleBook book,
+        address engineAddress,
+        uint64 orderId,
+        CfdTypes.Side side,
         uint256 lowPrice,
         uint256 highPrice
     ) private view {
-        uint256 poolDepthAssets = IHousePool(engine.pool()).totalAssets();
-        CfdTypes.Order memory order = CfdTypes.Order({
-            account: account,
-            sizeDelta: request.sizeDelta,
-            marginDelta: request.marginDelta,
-            targetPrice: request.targetPrice,
-            commitTime: uint64(block.timestamp),
-            commitBlock: uint64(block.number),
-            orderId: 0,
-            side: request.side,
-            isClose: false
-        });
-        uint256 price = lowPrice;
-        for (uint256 i; i < 2; ++i) {
-            evaluator.assessOrder(
-                address(engine), order, address(0), price, poolDepthAssets, request.bounds, executionBountyAssets
+        OrderV3Types.ExecutionAssessment memory lowAssessment =
+            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
+        OrderV3Types.ExecutionAssessment memory highAssessment = highPrice == lowPrice
+            ? lowAssessment
+            : evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        // `registerPending` has already added this order's lots to `unexpiredOpenLots()`.
+        uint8 pendingSkewCode = book.pendingOpenSkewRevertCode(side, 0, highPrice);
+        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
+            revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated, pendingSkewCode, false
             );
-            if (highPrice == lowPrice) {
-                break;
-            }
-            price = highPrice;
         }
+        if (highPrice == lowPrice || highAssessment.vpiAssets >= 0) {
+            return;
+        }
+
+        // Under counter-skew (`vpiAssets < 0`), `fee(p) + vpi(p) = a*p - b*p^2` is concave with peak `p* = a / (2b)`.
+        uint256 negVpiHigh = _negativeMagnitude(highAssessment.vpiAssets);
+        uint256 peakPrice = Math.mulDiv(highPrice, highAssessment.executionFeeAssets, 2 * negVpiHigh);
+        OrderV3Types.ExecutionAssessment memory peakAssessment;
+        if (peakPrice <= lowPrice) {
+            peakAssessment = lowAssessment;
+        } else if (peakPrice >= highPrice) {
+            peakAssessment = highAssessment;
+        } else {
+            peakAssessment = evaluator.assessCommittedOrder(engineAddress, orderId, address(0), peakPrice);
+        }
+
+        _enforceConcaveVpiRoundingSlack(book.pendingIntent(orderId), peakAssessment);
+    }
+
+    function _enforceConcaveVpiRoundingSlack(
+        OrderV3Types.PendingIntent memory pending,
+        OrderV3Types.ExecutionAssessment memory peakAssessment
+    ) private pure {
+        uint256 feeWithSlack = peakAssessment.executionFeeAssets + CONCAVE_VPI_ROUNDING_SLACK_ASSETS;
+        uint256 negVpiPeak = peakAssessment.vpiAssets < 0 ? _negativeMagnitude(peakAssessment.vpiAssets) : 0;
+        if (feeWithSlack > negVpiPeak) {
+            uint256 worstActionCharge = pending.commitment.carryCollectedAssets + (feeWithSlack - negVpiPeak);
+            uint256 worstGrossDebit = worstActionCharge + pending.executionBountyAssets;
+            if (worstGrossDebit > pending.bounds.maxGrossAccountDebitAssets) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    worstGrossDebit,
+                    pending.bounds.maxGrossAccountDebitAssets
+                );
+            }
+            if (worstActionCharge > pending.bounds.maxActionChargeAssets) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.ActionCharge, worstActionCharge, pending.bounds.maxActionChargeAssets
+                );
+            }
+        }
+
+        uint256 minPostSettlement = pending.bounds.minPostSettlementBalanceAssets;
+        if (minPostSettlement != 0) {
+            uint256 worstPostSettlement =
+                Math.saturatingSub(peakAssessment.postSettlementBalanceAssets, CONCAVE_VPI_ROUNDING_SLACK_ASSETS);
+            if (worstPostSettlement < minPostSettlement) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.PostSettlementBalance, worstPostSettlement, minPostSettlement
+                );
+            }
+        }
+    }
+
+    function _negativeMagnitude(
+        int256 value
+    ) private pure returns (uint256) {
+        // Safe for all `value < 0`, including `type(int256).min`.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint256(-(value + 1)) + 1;
     }
 
     function expireOrder(

@@ -224,7 +224,7 @@ six decimals; basis points use `10,000 = 100%`.
 | `adverseConfidenceMultiplierBps` | `2_500` (release-oracle constructor initialization) |
 | `minOpenNotionalAssets` | `1_000e6` (release-Router constructor initialization) |
 | `maxExecutionWindowSeconds` | `30` seconds (release-Router constructor initialization) |
-| `maxPendingOrders` | `5` |
+| `maxPendingOrders` | `2` (release-Router constructor initialization) |
 | `maxOpenOrderExecutionBountyAssets` | `250_000` (`0.25 USDG`; `min = 0.01 USDG`, `1 bps`; release-Router constructor initialization) |
 | Close execution bounty | Always zero; no configuration field or getter |
 | `positionProtectionTriggerBountyAssets` | `250_000` (`0.25 USDG`; release-Router constructor initialization) |

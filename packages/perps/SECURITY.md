@@ -108,7 +108,7 @@ not advance these versions.
 
 The release-script `frozenCloseSpreadBps` default is `50` bps (0.50%). Both construction and timelocked updates reject zero and values above the `1,000` bps (10%) hard cap.
 
-`minOpenSlippageToleranceBps` defaults to `0` (disabled) and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. When nonzero, open/increase commits delegate to `OrderRecoverySidecar.validateOpenToleranceBand` to enforce that directional `targetPrice`, V3 financial `ExecutionBounds`, and planner initial-margin headroom (via `CfdOrderPolicyEvaluator.assessOrder`, or `CfdOrderPolicyEvaluator.validateOpenCommit` + notional/fee bounds on queued flips) hold across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]`, blocking tight-slippage, tight-bound, and 1-wei-margin free-option aborts inside that band.
+`minOpenSlippageToleranceBps` defaults to `0` (disabled) in the base `CfdEngine` constructor, is initialized to `5` bps (0.05%) in the release deployment scripts, and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. Open/increase commits always include global unexpired same-side pending open lots (`unexpiredOpenLots()`) and opposing pending close lots (`unexpiredCloseLots()`) in commit-time skew validation (at `commitPrice`, and at `highPrice` when the band is enabled), and record the commit-time skew cap (`openCommitMaxSkewAssets(orderId)`) so execution-time skew enforcement in `CfdOrderPolicyEvaluator.assessCommittedOrder` uses `min(commitMaxSkew, liveMaxSkew)` — preventing post-commit LP deposit settlement (`settleLpEpoch`) from loosening the skew cap for an already-committed open while still letting depth drops tighten it. When nonzero, open/increase commits run `OrderRecoverySidecar.validateOpenToleranceBand` after queueing and commitment-carry collection so `CfdOrderPolicyEvaluator.assessCommittedOrder` enforces directional `targetPrice`, V3 financial `ExecutionBounds` (including recorded commitment carry), and planner initial-margin headroom across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]` — including the interior concave `fee + VPI` peak (plus a 3-atom rounding margin) whenever counter-skew produces `vpiAssets < 0` — blocking tight-slippage, tight-bound, carry-omission, negative-VPI interior-peak, stacked-skew, LP-depth-switch, and 1-wei-margin free-option aborts inside that band.
 
 The constructor `settlementBufferBps` default is `25` bps (0.25%). Timelocked updates accept the inclusive range
 `0..1,000` bps; zero disables the additional headroom without changing raw solvency or degraded-mode semantics.
@@ -732,9 +732,10 @@ Retryable failure leaves the same order `Pending`; users cannot cancel a queued 
 
 Admission projects only predecessors that have not expired, still match their pinned execution configuration
 (or use the internal unpinned marker), and have feasible fixed request bounds. Ignoring a predecessor in this
-projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. A full CLOSE
-may support a queued opposing OPEN, but its live `MUST_CLOSE_OPPOSING` preview cannot suppress invariant size,
-numeric-domain, or minimum new-position reserve-funding checks. Price-sensitive checks still use the ordinary
+projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. Opposing
+OPEN commits are rejected whenever a live opposing position exists (even if a full CLOSE is pending), preventing a
+tight-slippage close from gating a queued opposing open; same-side replacement opens still check invariant size,
+numeric-domain, and minimum new-position reserve-funding rules. Price-sensitive checks still use the ordinary
 fresh-mark policy; delayed execution can fail if a currently valid predecessor or market state later changes.
 
 Fresh OPEN preflight projects the same carry checkpoint and execution-bounty lock performed by commitment.
@@ -1065,8 +1066,9 @@ The perps system uses LP-capital carry instead of a side-to-side rate mechanism.
   then apply the full incoming credit. The credit can fund retained arrears at a later checkpoint, including at the same
   timestamp; it is not collected or waived in this call. Claim liquidity checks run after collection, and any failure
   rolls back the collection and credit
-- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close applies its execution
-  bounds to carry and records carry in the receipt when the close executes.
+- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close collects carry and
+  records it in the receipt when the close executes. Execution-time carry is not checked against the close limits, so
+  carry cannot block a take-profit/stop-loss close.
 - realization points: open, close, liquidation, add margin, and owner clearinghouse
   `deposit` / `depositMargin` / withdraw paths. Exposure/rate changes checkpoint the old interval; Engine-owned
   claim and recapitalization hooks retain their index checkpoints. Margin and pool changes do not change the carry
@@ -1661,6 +1663,14 @@ indexer bindings. The deployment scripts do not migrate old protection or order-
   price until `updateMarkPrice()` is called. Execution always validates fresh signed Pyth data and current risk
   independently; the protocol accepts this commit-time staleness tradeoff so order submission stays cheap,
   low-latency, and open to everyone rather than gated on paid Pyth feed subscription access.
+- **Execution-time VPI uses live pool depth rather than commit-time depth (LP-redemption repricing residual).**
+  While `HousePool` reserves pending-open capacity for solvency and skew limits through each order's deadline (PR #157)
+  and the LP keeper processes pending orders ahead of epoch settlement (PR #156), an LP redemption can still withdraw
+  unreserved excess pool cash before an open executes. Because VPI scales inversely with live economic depth, a trader
+  holding a large matured Junior redemption who beats the order keeper during the brief unsettled top-of-hour window
+  could raise VPI enough to fail a razor-thin-margin open (`INSUFFICIENT_INITIAL_MARGIN`) for the execution bounty.
+  The protocol accepts this narrow, capital-intensive residual rather than decoupling VPI pricing depth from live pool
+  solvency depth across the planner and engine.
 
 ## Emergency Procedures
 

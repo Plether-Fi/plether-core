@@ -327,8 +327,8 @@ abstract contract BasePerpTest is RecordedOrderReceipts {
         (IOrderRouterAccounting.PendingOrderView memory pending,) = router.getPendingOrderView(nextOrderId);
         uint256 candidate = uint256(pending.commitTime) + 1;
         uint256 reconcileFloor = pletherOracle.lastPoolReconcilePublishTime();
-        if (reconcileFloor > candidate) {
-            candidate = reconcileFloor;
+        if (reconcileFloor != 0 && reconcileFloor >= candidate) {
+            candidate = reconcileFloor + 1;
         }
         if (pending.orderId != 0 && candidate <= publishTime) {
             publishTime = candidate;

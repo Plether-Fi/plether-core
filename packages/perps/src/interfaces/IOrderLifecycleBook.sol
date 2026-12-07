@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
-
+import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 
 /// @title Immutable V3 order lifecycle book
@@ -115,6 +115,11 @@ interface IOrderLifecycleBook {
         uint64 orderId
     ) external view returns (bool);
 
+    /// @notice Commit-time skew cap recorded for a pending open order; zero for closes or unset intents.
+    function openCommitMaxSkewAssets(
+        uint64 orderId
+    ) external view returns (uint256);
+
     /// @notice Hashes every mutable execution-critical integration and finalized admin version.
     function currentExecutionConfigHash() external view returns (bytes32 configHash);
 
@@ -176,6 +181,15 @@ interface IOrderLifecycleBook {
 
     /// @notice Queued closing lots by side through their deadlines.
     function unexpiredCloseLots() external view returns (uint256 longLots, uint256 shortLots);
+
+    /// @notice Returns the open revert code (`OK`, `SKEW_TOO_HIGH`, or `NUMERIC_DOMAIN_EXCEEDED`) when projecting
+    ///         unexpired pending opens and opposing closes plus `additionalSizeDelta` at `price`.
+    /// @dev Pass `additionalSizeDelta == 0` when the candidate open has already been registered in the book.
+    function pendingOpenSkewRevertCode(
+        CfdTypes.Side side,
+        uint256 additionalSizeDelta,
+        uint256 price
+    ) external view returns (uint8);
 
     function pendingPolicy(
         uint64 orderId
