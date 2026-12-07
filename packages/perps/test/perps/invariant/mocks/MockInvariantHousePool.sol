@@ -209,6 +209,20 @@ contract MockInvariantHousePool is IHousePool {
         lpEpochSettlementPaused = false;
     }
 
+    function revenueDistributor() external pure returns (address) {
+        return address(0);
+    }
+
+    function setRevenueDistributor(
+        address
+    ) external pure {}
+
+    function donateRevenue(
+        uint256 amountAssets
+    ) external {
+        settlementToken.safeTransferFrom(msg.sender, address(this), amountAssets);
+    }
+
     function assignUnassignedAssets(
         bool,
         address
