@@ -738,6 +738,10 @@ Keep these categories separate:
 - `recordClaimantInflow(amount, BalanceOnly, CashArrived)`: recognize incoming deferred VPI cash or collection of an
   already-counted negative-VPI receivable without adding a pending revenue intent
 - `accountExcess()`: owner-governed admission of unsolicited raw pool cash into canonical assets
+- `donateRevenue(amountAssets)`: owner- or `revenueDistributor`-authorized external revenue donation (e.g., streamed
+  USDG reserve yield via `RevenueStreamer`) that pulls exact settlement token into `accountedAssets`, restores any
+  Senior shortfall up to its high-water mark first, and accrues the remainder non-dilutively to Junior principal
+  (queuing pending revenue continuity if both stored principals are zero after a wipeout)
 
 Governance funds recapitalization through `CfdEngine.recapitalizePool(amountAssets)`. The engine owner approves
 the engine for USDG; the call checkpoints carry through the current timestamp, transfers from the owner's wallet directly to

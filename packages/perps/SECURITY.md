@@ -167,6 +167,25 @@ Recapitalization restores only the existing Senior entitlement; it does not esta
 a wipeout or lift operator entry pauses.
 `CfdEngineAdmin` retains its configuration-only role.
 
+### Authorized external revenue donation and streaming
+
+`HousePool.donateRevenue(amountAssets)` is a non-reentrant, one-way LP revenue inflow restricted to `HousePool.owner()`
+or the owner-configured `revenueDistributor` (set via `HousePool.setRevenueDistributor`, zero disables the role).
+It requires both tranche seeds to exist, verifies the exact settlement-token balance increase so existing excess cannot
+substitute for the transfer, does not checkpoint engine carry, and remains available while paused, frozen, or under an
+LP settlement hold. Unlike `recapitalizePool`, donated revenue flows through ordinary waterfall revenue routing: it
+restores any Senior shortfall up to its existing high-water mark first and then accrues 100% non-dilutively to Junior
+principal (queuing pending revenue continuity if both stored principals are zero after a wipeout). Role-gating
+prevents arbitrary traders from using on-demand pool-cash increases to selectively revive solvency-edge pinned open
+orders.
+
+`RevenueStreamer` is an optional, standalone, non-upgradeable linear dripper immutably bound to one `HousePool` and its
+`settlementToken`. When configured as `HousePool.revenueDistributor`, governance funds or rolls linear streams over
+`[1 hour, 365 days]` (flushing already-vested funds first so earned LP yield is never re-locked), while a configured
+`keeper` (or owner) drips vested balances smoothly into `HousePool.donateRevenue`. Cancelling a stream returns only
+unvested funds and leaves already-vested funds earmarked for `HousePool`. The keeper cannot modify streams, redirect
+assets, or touch pool configuration.
+
 ### One-time wiring
 
 These are one-time configuration setters rather than mutable governance knobs:
@@ -241,6 +260,7 @@ The owner can act immediately to:
 - pause and unpause `HousePool` LP epoch settlement independently,
 - install or replace the common coordinator pauser on `OrderRouterAdmin` and `HousePool`,
 - rotate or disable the coordinator guardian,
+- set or clear `HousePool.revenueDistributor`, and donate external LP revenue via `HousePool.donateRevenue(amountAssets)` (or stream it linearly through a standalone `RevenueStreamer`),
 - set the protocol treasury account when its optional commitment lock has expired, optionally starting a new lock;
   existing balances remain withdrawable by their original accounts,
 - propose, replace, or cancel a pending protocol treasury during an active lock, preserving its original expiry;

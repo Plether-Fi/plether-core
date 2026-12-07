@@ -186,6 +186,10 @@ interface IHousePool {
     error HousePool__LpEpochSettlementPaused();
     /// @notice Governance attempted to release an LP epoch settlement hold that is not active.
     error HousePool__LpEpochSettlementNotPaused();
+    /// @notice A revenue donation supplied a zero settlement-token amount.
+    error HousePool__ZeroAmount();
+    /// @notice A settlement-token transfer delivered a different amount than expected.
+    error HousePool__UnexpectedTransferAmount();
 
     /// @notice Emitted when finalized governance changes the annual senior target coupon.
     /// @param newRateBps New annual rate in basis points.
@@ -263,6 +267,15 @@ interface IHousePool {
     /// @param caller Owner or pauser applying the transition.
     /// @param paused True when settlement is held, false when governance releases it.
     event LpEpochSettlementPauseUpdated(address indexed caller, bool paused);
+    /// @notice Emitted when the dedicated revenue distributor changes.
+    /// @param previousDistributor Previously configured revenue distributor.
+    /// @param newDistributor Newly configured revenue distributor, which may be zero.
+    event RevenueDistributorUpdated(address indexed previousDistributor, address indexed newDistributor);
+    /// @notice Emitted when authorized external revenue is donated directly into canonical pool accounting.
+    /// @param caller Owner or configured revenue distributor that funded the donation.
+    /// @param amountAssets Donated settlement token recognized in canonical accounting (6 decimals).
+    /// @param accountedAssets Canonical accounted-asset ledger after the donation (6 decimals).
+    event RevenueDonated(address indexed caller, uint256 amountAssets, uint256 accountedAssets);
 
     /// @notice Canonical economic settlement token backing recognized by the pool (6 decimals).
     ///         Ignores unsolicited positive token transfers until explicitly accounted, but
@@ -303,6 +316,24 @@ interface IHousePool {
     /// @notice Releases the dedicated LP epoch settlement hold.
     /// @dev Governance-only recovery operation.
     function unpauseLpEpochSettlement() external;
+
+    /// @notice Account authorized to donate external revenue alongside the owner; may be the zero address.
+    function revenueDistributor() external view returns (address);
+
+    /// @notice Updates the dedicated revenue distributor allowed to call `donateRevenue` alongside the owner.
+    /// @dev Only the owner may call. Setting zero disables the separate distributor role.
+    /// @param newDistributor New revenue distributor account, or zero to clear the role.
+    function setRevenueDistributor(
+        address newDistributor
+    ) external;
+
+    /// @notice Pulls settlement token from an authorized donor into canonical pool revenue accounting.
+    /// @dev Callable only by the owner or configured `revenueDistributor` once both tranche seeds exist.
+    ///      Restores any Senior impairment up to its high-water mark first, then accrues non-dilutively to Junior.
+    /// @param amountAssets Nonzero settlement token amount to transfer and recognize as LP revenue (6 decimals).
+    function donateRevenue(
+        uint256 amountAssets
+    ) external;
 
     /// @notice Transfers settlement token from the pool to a recipient.
     /// @dev Callable only by the engine or its current settlement sidecar. Existing trader claims use
