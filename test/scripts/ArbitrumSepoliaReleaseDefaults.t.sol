@@ -829,6 +829,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         assertEq(deployed.housePool.maxSeniorShareBps(), 8000);
         assertEq(deployed.router.minOpenNotionalAssets(), 1000e6);
         assertEq(deployed.router.maxExecutionWindowSeconds(), 30);
+        assertEq(deployed.router.maxPendingOrders(), 2);
         assertEq(deployed.router.maxOpenOrderExecutionBountyAssets(), 250_000);
         assertEq(deployed.router.positionProtectionTriggerBountyAssets(), 250_000);
         assertEq(deployed.router.pletherOracle().minOrderSettlementDelay(), 2);

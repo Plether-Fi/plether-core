@@ -43,6 +43,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
     uint256 internal constant RELEASE_MAX_SENIOR_SHARE_BPS = 8000;
     uint256 internal constant RELEASE_MIN_OPEN_NOTIONAL_ASSETS = 1000e6;
     uint256 internal constant RELEASE_MAX_EXECUTION_WINDOW_SECONDS = 30;
+    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 2;
     uint256 internal constant RELEASE_MAX_OPEN_ORDER_EXECUTION_BOUNTY_ASSETS = 250_000;
     uint256 internal constant RELEASE_POSITION_PROTECTION_TRIGGER_BOUNTY_ASSETS = 250_000;
     uint256 internal constant RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS = 2500;
@@ -450,7 +451,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
             deployed.oracle.adverseConfidenceMultiplierBps() == RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS,
             "Adverse multiplier mismatch"
         );
-        require(deployed.router.maxPendingOrders() == 5, "Pending-order limit mismatch");
+        require(deployed.router.maxPendingOrders() == RELEASE_MAX_PENDING_ORDERS, "Pending-order limit mismatch");
         require(
             deployed.router.minOpenNotionalAssets() == RELEASE_MIN_OPEN_NOTIONAL_ASSETS, "Opening notional mismatch"
         );

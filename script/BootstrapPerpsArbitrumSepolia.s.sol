@@ -79,7 +79,7 @@ contract BootstrapPerpsArbitrumSepolia is Script {
     uint256 internal constant RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS = 2500;
     uint256 internal constant RELEASE_MIN_ORDER_SETTLEMENT_DELAY = 2;
     uint256 internal constant RELEASE_BASKET_MAX_CONFIDENCE_RATIO_BPS = 25;
-    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 5;
+    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 2;
     uint256 internal constant RELEASE_JUNIOR_MAINTENANCE_FEE_APR_BPS = 0;
 
     bytes4 internal constant ERC165_INTERFACE_ID = 0x01ffc9a7;

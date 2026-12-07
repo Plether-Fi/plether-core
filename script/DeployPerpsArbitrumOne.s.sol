@@ -142,6 +142,7 @@ contract ArbitrumOneReleaseRouter is OrderRouter {
     {
         minOpenNotionalAssets = 1000e6;
         maxExecutionWindowSeconds = 30;
+        maxPendingOrders = 2;
         maxOpenOrderExecutionBountyAssets = 250_000;
         positionProtectionTriggerBountyAssets = 250_000;
     }
@@ -533,7 +534,7 @@ contract DeployPerpsArbitrumOne is Script {
         require(router.pletherOracle().minOrderSettlementDelay() == 2, "Initial order settlement delay mismatch");
         require(router.pletherOracle().adverseConfidenceMultiplierBps() == 2500, "Initial adverse multiplier mismatch");
         require(router.pletherOracle().basketMaxConfidenceRatioBps() == 25, "Initial basket confidence mismatch");
-        require(router.maxPendingOrders() == 5, "Initial pending-order limit mismatch");
+        require(router.maxPendingOrders() == 2, "Initial pending-order limit mismatch");
         require(routerAdmin.routerConfigActivationTime() == 0, "Unexpected initial Router proposal");
     }
 
