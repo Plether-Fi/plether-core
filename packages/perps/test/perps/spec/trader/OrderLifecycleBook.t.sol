@@ -55,6 +55,11 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         vm.mockCall(ROUTER_ADMIN, abi.encodeWithSignature("riskOffOrderCutoff()"), abi.encode(uint64(0)));
         vm.mockCall(ENGINE, abi.encodeWithSignature("lastMarkPrice()"), abi.encode(uint256(1e8)));
         vm.mockCall(ENGINE, abi.encodeWithSignature("CAP_PRICE()"), abi.encode(uint256(2e8)));
+        vm.mockCall(
+            ENGINE,
+            abi.encodeWithSignature("positions(address)"),
+            abi.encode(uint256(0), uint256(0), uint256(0), uint256(0), CfdTypes.Side.LONG, uint64(0), int256(0))
+        );
         vm.mockCall(address(this), abi.encodeWithSignature("minOpenNotionalAssets()"), abi.encode(uint256(100e6)));
     }
 

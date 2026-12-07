@@ -182,6 +182,9 @@ interface IOrderLifecycleBook {
     /// @notice Queued closing lots by side through their deadlines.
     function unexpiredCloseLots() external view returns (uint256 longLots, uint256 shortLots);
 
+    /// @notice Upper-bound positive PnL payout reserved by unexpired pending close orders (6 decimals).
+    function unexpiredClosePayoutAssets() external view returns (uint256 payoutAssets);
+
     /// @notice Returns the open revert code (`OK`, `SKEW_TOO_HIGH`, or `NUMERIC_DOMAIN_EXCEEDED`) when projecting
     ///         unexpired pending opens and opposing closes plus `additionalSizeDelta` at `price`.
     /// @dev Pass `additionalSizeDelta == 0` when the candidate open has already been registered in the book.
