@@ -49,8 +49,9 @@ unique latest price for every component. See the
 Outside a freeze, the Oracle calls `parsePriceFeedUpdatesUnique` for each configured feed in
 `[commitTime + minOrderSettlementDelay, min(commitTime + orderSettlementWindow, block.timestamp)]`. It then calls `updatePriceFeeds` on the
 **same payload**, and verifies that each stored feed timestamp covers its corresponding parsed component.
-Each component must be published at least `minOrderSettlementDelay` seconds after the commit.
-The contract default delay is one second; the Arbitrum Sepolia and Arbitrum One release wrappers initialize it to two seconds. The default settlement window is 15 seconds.
+Each component must be published at least `minOrderSettlementDelay` seconds after the commit (read
+`PletherOracle.minOrderSettlementDelay()`; the Arbitrum Sepolia and Arbitrum One release wrappers configure 2 seconds,
+while the raw contract default is 1 second). The default settlement window is 15 seconds.
 Governance can change the delay through a timelocked Router configuration, with
 `1 <= minOrderSettlementDelay <= orderSettlementWindow`.
 
@@ -66,7 +67,9 @@ safely arm after the parent fill; the valid parent fill remains executed.
 
 The Router starts each execution call with an empty in-memory historical cache and only populates it after a
 successful parse and synchronization. Reuse for a later order requires all components to fit that order's
-historical range, including its minimum delay, and satisfy cache coverage. Otherwise the Router requests a new historical resolution.
+historical range, including its minimum delay; if a cached timestamp falls outside that range, the Router requests a
+new historical resolution. On direct calls with a caller-supplied cache, failed cache coverage or malformed cache
+timestamps revert rather than falling back to a fresh read.
 If the delay has yet to elapse or the payload has no qualifying update, the order stays pending.
 
 Public Router execution accepts no caller-supplied cache. The Oracle's lower-level batch helper does accept one, but

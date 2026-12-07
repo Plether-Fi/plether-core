@@ -668,6 +668,9 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
         }
 
         // Cache contents are caller-supplied; check timestamp bounds and coverage independently of the cached price.
+        // The Router only passes back a cache this contract built earlier in the same transaction after verifying
+        // stored-feed coverage, and Pyth storage only moves forward, so Router reuse skips redundant feed reads.
+        bool checkStoredFeeds = msg.sender != engine.orderRouter();
         uint256 oldest = type(uint256).max;
         uint256 newest;
         for (uint256 i; i < feedCount; ++i) {
@@ -678,7 +681,9 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
             if (publishTime > newest) {
                 newest = publishTime;
             }
-            _requireStoredFeedCoverage(pythFeedIds[i], publishTime);
+            if (checkStoredFeeds) {
+                _requireStoredFeedCoverage(pythFeedIds[i], publishTime);
+            }
         }
         if (oldest != cache.oldestPublishTime || newest != cache.publishTime) {
             revert PletherOracle__InvalidBatchCacheTimes();

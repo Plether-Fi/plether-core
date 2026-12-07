@@ -67,12 +67,30 @@ contract CfdEngineProtocolLens is ICfdEngineProtocolLens {
     function getHousePoolInputSnapshot(
         uint256 markStalenessLimit
     ) external view returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot) {
+        _fillHousePoolInputSnapshot(snapshot, markStalenessLimit, true);
+    }
+
+    /// @inheritdoc ICfdEngineProtocolLens
+    function getHousePoolInputSnapshotFor(
+        uint256 markStalenessLimit,
+        bool includeWithdrawalSupplement
+    ) external view returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot) {
+        _fillHousePoolInputSnapshot(snapshot, markStalenessLimit, includeWithdrawalSupplement);
+    }
+
+    function _fillHousePoolInputSnapshot(
+        HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot,
+        uint256 markStalenessLimit,
+        bool includeWithdrawalSupplement
+    ) private view {
         ICfdEngineTypes.TerminalNavSnapshot memory terminalSnapshot = engineContract.terminalNavSnapshot();
         uint256 poolAssets = engineContract.pool().totalAssets();
         snapshot.physicalAssets = poolAssets;
         snapshot.netPhysicalAssets = poolAssets;
         snapshot.maxLiabilityAssets = terminalSnapshot.maxDirectionalLiabilityAssets;
-        snapshot.supplementalReservedAssets = _withdrawalSupplement(snapshot.maxLiabilityAssets, poolAssets);
+        if (includeWithdrawalSupplement) {
+            snapshot.supplementalReservedAssets = _withdrawalSupplement(snapshot.maxLiabilityAssets, poolAssets);
+        }
         snapshot.terminalLpPriceDeltaAssets = terminalSnapshot.terminalLpPriceDeltaAssets;
         snapshot.terminalNavBookVersion = terminalSnapshot.bookVersion;
         snapshot.traderClaimBalanceAssets = terminalSnapshot.totalTraderClaimsAssets;

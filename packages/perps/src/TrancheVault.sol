@@ -1382,13 +1382,15 @@ contract TrancheVault is ERC4626, IAsyncTrancheVaultClaimableRedeem {
         if (controller == address(0)) {
             return 0;
         }
-        if (_isTerminallyWiped() || !POOL.canAcceptTrancheDeposits(IS_SENIOR)) {
+        // Same principal as totalAssets(): read once for both the wipe check and the Junior entry floor.
+        uint256 pricingAssets = _depositPricingAssets();
+        if ((totalSupply() > 0 && pricingAssets == 0) || !POOL.canAcceptTrancheDeposits(IS_SENIOR)) {
             return 0;
         }
         if (IS_SENIOR) {
             return _seniorDepositCapacity();
         }
-        return _juniorEntryAvailable(_depositPricingAssets(), accruedTotalSupply()) ? type(uint256).max : 0;
+        return _juniorEntryAvailable(pricingAssets, accruedTotalSupply()) ? type(uint256).max : 0;
     }
 
     function maxRequestRedeem(

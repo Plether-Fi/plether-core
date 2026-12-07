@@ -485,9 +485,9 @@ contract OrderRouter is IPerpsKeeper, IPerpsTraderActions, OrderHandler {
 
     /// @notice Permissionlessly liquidates an unsafe account using an account-adverse oracle price.
     /// @dev Available while paused. Before liquidation, cutoff-invalid opens are refunded. If the account remains
-    ///      eligible, remaining order and unpaid protection bounties are forfeited through the engine. On success every
-    ///      remaining queued order is failed, its committed margin is released, and its queue links are removed.
-    ///      The oracle handles Pyth fees and ETH refunds.
+    ///      eligible, unpaid protection trigger bounties are forfeited through the engine and queued close orders are
+    ///      failed and unlinked. Funded queued open orders retain their committed margin and bounty and remain
+    ///      eligible to execute after liquidation. The oracle handles Pyth fees and ETH refunds.
     /// @param account Canonical account to liquidate.
     /// @param pythUpdateData Pyth price update blobs; `msg.value` must cover the Pyth update fee.
     function executeLiquidation(

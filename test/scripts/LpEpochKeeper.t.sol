@@ -156,6 +156,7 @@ contract MockLpEpochSettlementRouter {
     uint256 public constant maxPruneOrdersPerCall = 2;
     uint64 public batchEnd;
     uint256 public batchValue;
+    uint256 public batchGas;
     address public batchCaller;
     uint64[] public cleanupIds;
 
@@ -185,6 +186,7 @@ contract MockLpEpochSettlementRouter {
     ) external payable returns (OrderV3Types.BatchResult memory) {
         batchEnd = last;
         batchValue = msg.value;
+        batchGas = gasleft();
         batchCaller = msg.sender;
         return OrderV3Types.BatchResult(nextExecuteId, 0, OrderV3Types.PendingReason.HistoricalPriceUnavailable);
     }
@@ -386,6 +388,8 @@ contract LpEpochKeeperTest is Test {
         keeper.processOrders();
         assertEq(router.batchEnd(), 23, "only four consecutive IDs are eligible for the batch");
         assertEq(router.batchValue(), 4 * orderFee);
+        assertLe(router.batchGas(), 4 * 4_500_000, "order pass passes bounded per-order gas budget");
+        assertGt(router.batchGas(), 17_000_000, "order pass supplies at least 4.5M gas per order");
         assertEq(router.batchCaller(), operator);
         assertEq(router.nextExecuteId(), 20, "the order pass stopped with the head still pending");
 
@@ -394,11 +398,19 @@ contract LpEpochKeeperTest is Test {
 
         monitor.setStatus(SettlementMonitorViewTypes.ExecutionPath.CachedMark, true, 0, 0, CACHED_PRICE, CACHED_TIME);
         vm.setEnv("PYTH_UPDATE_DATA", "0x");
+        vm.setEnv("PYTH_UPDATE_DATA_CMD", "");
         keeper.processOrders();
         assertEq(router.cleanupIds(0), 20);
         assertEq(router.cleanupIds(1), 21);
         keeper.run();
         assertEq(pool.callCount(), 2, "lack of a current basket did not stop cached LP settlement");
+
+        // When PYTH_UPDATE_DATA_CMD is configured, the order pass executes even on a flat cached-mark pool.
+        vm.setEnv("PYTH_UPDATE_DATA_CMD", "echo 0x");
+        vm.deal(operator, 4 * orderFee);
+        keeper.processOrders();
+        assertEq(router.batchEnd(), 23, "refresh command allows order pass on cached-mark pool");
+        vm.setEnv("PYTH_UPDATE_DATA_CMD", "");
 
         vm.setEnv("ORDER_PYTH_UPDATE_DATA", "0x");
         vm.setEnv("PYTH_UPDATE_DATA", vm.toString(abi.encode(updateData)));

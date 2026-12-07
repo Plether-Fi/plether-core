@@ -754,10 +754,12 @@ than silently becoming active LP capital.
 
 When the oracle is genuinely frozen, new deposit requests are unavailable and
 queued deposits remain escrowed rather than activating against a frozen mark.
-Eligible exits remain live under a tranche-local surcharge. Reference defaults
+Eligible exits remain live under a surcharge. Reference defaults
 are 25 basis points for senior and 75 basis points for junior. At synchronized
 settlement, redemptions pay fewer net assets against the gross tranche claim.
-The fee remains in the same tranche and does not become protocol revenue.
+The junior fee stays in the junior tranche. The senior fee first restores any
+senior impairment, and the rest goes to the junior tranche. Neither fee becomes
+protocol revenue.
 Preview methods revert for these asynchronous flows; explicit exit estimate
 views expose nonbinding current quotes.
 
@@ -1128,7 +1130,7 @@ FAD addresses scheduled FX-market closure risk. The recurring protocol window
 runs from 10 minutes before Friday's 17:00 New York boundary until 5 minutes
 after Sunday's 17:00 boundary, with US daylight-saving rules applied on-chain.
 Only the intervening closure interval uses frozen-oracle policy; the shoulders
-remain live but close-only. The reference FAD maintenance margin is 3%.
+remain live but close-only. The reference FAD maintenance margin is 2%.
 Governance may also configure scheduled market-closure intervals and their FAD runway (bounded to at most 4 contiguous
 frozen days, strictly inside the 5-day minimum frozen staleness limit).
 

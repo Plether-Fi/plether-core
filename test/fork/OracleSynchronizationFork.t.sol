@@ -89,8 +89,9 @@ contract OracleSynchronizationForkTest is BasePerpTest {
         vm.deal(address(this), 10 ether + 4 * fee);
         vm.warp(executionTime);
         uint256 beforeParse = vm.snapshotState();
+        uint256 minDelay = pletherOracle.minOrderSettlementDelay();
         PythStructs.PriceFeed[] memory parsed = IPyth(realPyth).parsePriceFeedUpdatesUnique{value: fee}(
-            data, ids, commitTime + 1, uint64(commitTime + pletherOracle.orderSettlementWindow())
+            data, ids, uint64(commitTime + minDelay), uint64(commitTime + pletherOracle.orderSettlementWindow())
         );
         uint256[] memory recorded = vm.parseJsonUintArray(fixture, ".publishTimes");
         uint256[] memory previous = vm.parseJsonUintArray(fixture, ".previousPublishTimes");

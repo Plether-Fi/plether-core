@@ -26,14 +26,6 @@ library HousePoolWaterfallAccountingLib {
         uint256 seniorHighWaterMark;
     }
 
-    /// @notice Difference between distributable assets and claimed principal.
-    /// @param isRevenue True when distributable assets exceed claimed principal; false for loss or exact equality.
-    /// @param deltaAssets Absolute difference; zero when the two values are equal.
-    struct ReconcilePlan {
-        bool isRevenue;
-        uint256 deltaAssets;
-    }
-
     /// @notice Calculates coupon due by applying the nominal annual rate linearly over one accrual interval.
     /// @dev Returns zero when elapsed time or principal is zero. The result is
     ///      `floor(seniorPrincipal * seniorRateBps * elapsed / (10_000 * 365 days))`.
@@ -87,25 +79,6 @@ library HousePoolWaterfallAccountingLib {
         if (remaining > 0) {
             nextState.seniorPrincipal += remaining;
             nextState.seniorHighWaterMark += remaining;
-        }
-    }
-
-    /// @notice Compares distributable assets with total senior and junior principal.
-    /// @param seniorPrincipal Current senior claim in 6-decimal settlement token.
-    /// @param juniorPrincipal Current junior claim in 6-decimal settlement token.
-    /// @param distributableAssets Assets available to back claimant principal.
-    /// @return plan Revenue/loss direction and absolute delta; exact equality returns zero and `isRevenue == false`.
-    function planReconcile(
-        uint256 seniorPrincipal,
-        uint256 juniorPrincipal,
-        uint256 distributableAssets
-    ) internal pure returns (ReconcilePlan memory plan) {
-        uint256 claimedEquity = seniorPrincipal + juniorPrincipal;
-        if (distributableAssets > claimedEquity) {
-            plan.isRevenue = true;
-            plan.deltaAssets = distributableAssets - claimedEquity;
-        } else if (distributableAssets < claimedEquity) {
-            plan.deltaAssets = claimedEquity - distributableAssets;
         }
     }
 

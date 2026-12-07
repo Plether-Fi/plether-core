@@ -111,9 +111,10 @@ def main():
         payload = ['0x' + value.removeprefix('0x') for value in response['binary']['data']]
     times = [int(parsed[f]['price']['publish_time']) for f in FEEDS]
     previous = [int(parsed[f]['metadata']['prev_publish_time']) for f in FEEDS]
-    commit = min(times) - 1
+    min_delay = int(os.environ.get('MIN_ORDER_SETTLEMENT_DELAY', '2'))
+    commit = min(times) - min_delay
     execution = max(times) + 1
-    if not all(prev <= commit < tick for prev, tick in zip(previous, times)):
+    if not all(prev <= commit and commit + min_delay <= tick for prev, tick in zip(previous, times)):
         raise ValueError('No shared unique-tick commit window; capture another fixture')
     if execution - commit > 15 or max(times) - min(times) > 5:
         raise ValueError('Fixture violates release settlement/divergence bounds')

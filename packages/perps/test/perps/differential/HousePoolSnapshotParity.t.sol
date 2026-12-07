@@ -506,6 +506,13 @@ contract HousePoolPendingRevenueReserveParityTest is HousePoolAccountingParityBa
         );
         vm.mockCall(
             address(pool.ENGINE_PROTOCOL_LENS()),
+            abi.encodeWithSelector(
+                engineProtocolLens.getHousePoolInputSnapshotFor.selector, pool.markStalenessLimit(), false
+            ),
+            abi.encode(snapshot)
+        );
+        vm.mockCall(
+            address(pool.ENGINE_PROTOCOL_LENS()),
             abi.encodeWithSelector(engineProtocolLens.getHousePoolStatusSnapshot.selector),
             abi.encode(HousePoolEngineViewTypes.HousePoolStatusSnapshot(0, false, false))
         );
@@ -528,6 +535,13 @@ contract HousePoolPendingRevenueReserveParityTest is HousePoolAccountingParityBa
             abi.encodeWithSelector(engineProtocolLens.getHousePoolInputSnapshot.selector, pool.markStalenessLimit()),
             abi.encode(snapshot)
         );
+        vm.mockCall(
+            address(pool.ENGINE_PROTOCOL_LENS()),
+            abi.encodeWithSelector(
+                engineProtocolLens.getHousePoolInputSnapshotFor.selector, pool.markStalenessLimit(), false
+            ),
+            abi.encode(snapshot)
+        );
 
         _assertPendingAccounting(ExpectedAccounting(1000e6, 500e6, 1000e6, 1000e6, 0, 0));
     }
@@ -543,6 +557,13 @@ contract HousePoolPendingRevenueReserveParityTest is HousePoolAccountingParityBa
         vm.mockCall(
             address(pool.ENGINE_PROTOCOL_LENS()),
             abi.encodeWithSelector(engineProtocolLens.getHousePoolInputSnapshot.selector, pool.markStalenessLimit()),
+            abi.encode(snapshot)
+        );
+        vm.mockCall(
+            address(pool.ENGINE_PROTOCOL_LENS()),
+            abi.encodeWithSelector(
+                engineProtocolLens.getHousePoolInputSnapshotFor.selector, pool.markStalenessLimit(), false
+            ),
             abi.encode(snapshot)
         );
 

@@ -53,7 +53,8 @@ interface ILpEpochSettlementMonitor is ISettlementMonitorLens {
  * @notice Provides a bounded order pass followed by Lens-routed settlement in a separate script invocation.
  * @dev Usage: SETTLEMENT_MONITOR_LENS=<addr> PERPS_ORDER_ROUTER=<addr> OBSERVED_EPOCH=<epoch> \
  *             KEEPER_PRIVATE_KEY=<key> [PYTH_UPDATE_DATA=<abi-encoded bytes[]>] \
- *             [ORDER_PYTH_UPDATE_DATA=<abi-encoded bytes[]>] \
+ *             [PYTH_UPDATE_DATA_CMD=<shell command printing fresh ABI-encoded bytes[] after order pass>] \
+ *             [ORDER_PYTH_UPDATE_DATA=<abi-encoded bytes[]>] [ORDER_PASS_GAS_LIMIT=<gas>] \
  *             bash scripts/settle-lp-epoch.sh --rpc-url $RPC_URL --broadcast
  *      Poll the lighter SettlementMonitorLens status view. Before broadcasting, select `observedEpoch` and record the
  *      composite as a block-pinned checkpoint; its roughly 6 KB return / 0.8-1.3m representative eth_call gas is not
@@ -69,6 +70,8 @@ interface ILpEpochSettlementMonitor is ISettlementMonitorLens {
 contract LpEpochKeeper is Script {
 
     uint256 internal constant MAX_ORDER_IDS_PER_PASS = 4;
+    // Router reserves >2M gas per batch item; give each order 4.5M so Forge's 1.3x estimate cannot underfund fills.
+    uint256 internal constant ORDER_PASS_GAS_PER_ORDER = 4_500_000;
 
     error LpEpochKeeper__InvalidContract(address target);
     error LpEpochKeeper__RouterMismatch(address expected, address actual);
@@ -103,7 +106,9 @@ contract LpEpochKeeper is Script {
             // Executing an open in a flat Pool can make the atomic settlement route necessary.
             if (status.requiredExecutionPath == SettlementMonitorViewTypes.ExecutionPath.CachedMark) {
                 bytes memory lpData = vm.envOr("PYTH_UPDATE_DATA", bytes(""));
-                if (lpData.length == 0 || abi.decode(lpData, (bytes[])).length == 0) {
+                string memory refreshCmd = vm.envOr("PYTH_UPDATE_DATA_CMD", string(""));
+                if (bytes(refreshCmd).length == 0 && (lpData.length == 0 || abi.decode(lpData, (bytes[])).length == 0))
+                {
                     console.log("Current LP oracle data unavailable; checking invalid orders only");
                     _clearInvalidOrders(router, head, count);
                     return;
@@ -114,8 +119,9 @@ contract LpEpochKeeper is Script {
         // Each order may require a separate historical parse. The Router refunds unused funding.
         uint256 fee = router.pletherOracle().getOrderExecutionFee(orderData) * count;
         uint64 last = uint64(uint256(head) + count - 1);
+        uint256 gasLimit = vm.envOr("ORDER_PASS_GAS_LIMIT", count * ORDER_PASS_GAS_PER_ORDER);
         vm.broadcast(vm.envUint("KEEPER_PRIVATE_KEY"));
-        OrderV3Types.BatchResult memory result = router.executeOrderBatch{value: fee}(last, orderData);
+        OrderV3Types.BatchResult memory result = router.executeOrderBatch{value: fee, gas: gasLimit}(last, orderData);
         console.log("Order pass terminal count:", result.terminalCount);
         console.log("Order pass next order:", result.nextOrderId);
         console.log("Order pass stop reason:", uint256(result.stopReason));

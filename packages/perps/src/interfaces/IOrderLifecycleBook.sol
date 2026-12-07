@@ -21,14 +21,6 @@ interface IOrderLifecycleBook {
         bool isClose
     ) external;
 
-    /// @notice Records the Router's close-admission commitment for a pending order.
-    /// @param orderId Pending order whose commitment is recorded.
-    /// @param effects Carry and bounty effects returned by the Engine.
-    function recordCommitment(
-        uint64 orderId,
-        CfdEnginePlanTypes.CloseCommitment calldata effects
-    ) external;
-
     /// @notice A pending order's bounty reservation differs from its committed funding.
     error OrderLifecycleBook__BountyFundingMismatch(uint64 orderId);
 
