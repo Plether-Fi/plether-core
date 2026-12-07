@@ -253,8 +253,9 @@ library CloseReferenceMath {
         }
     }
 
-    /// @dev The four generic sources form an ordered cash budget. Only full closes may use released liquidation
-    ///      reserve and pending-order margin. Every bounty and the surviving negative-VPI reserve stay protected.
+    /// @dev The generic sources form an ordered cash budget. Partial closes fund their action charge strictly from
+    ///      spendable action reserve, released VPI backing, and safe margin release. Full closes may also use free
+    ///      settlement and released liquidation reserve, while committed-order margin and every bounty stay protected.
     function _cashSources(
         Input memory x,
         Values memory v
@@ -271,23 +272,20 @@ library CloseReferenceMath {
         v.vpiConsumed = clawback > v.actionWithheld ? clawback - v.actionWithheld : 0;
         v.vpiReleased = x.vpiReserve - v.remainingVpiReserve - v.vpiConsumed;
         uint256 due = v.actionAssessed - v.actionWithheld - v.vpiConsumed;
-        uint256[4] memory capacity = [
-            x.otherActionReserve,
-            x.cash - lockedBefore + v.vpiReleased + (v.terminal ? v.liquidationReserveReleased : 0),
-            v.safeMarginRelease,
-            v.terminal ? x.committedMargin : 0
-        ];
-        uint256[4] memory spent;
-        for (uint256 i; i < 4; ++i) {
-            spent[i] = _min(due, capacity[i]);
-            due -= spent[i];
+        v.spendableActionConsumed = _min(due, x.otherActionReserve);
+        due -= v.spendableActionConsumed;
+        if (!v.terminal && due > v.vpiReleased + v.safeMarginRelease) {
+            v.actionWaived = due - v.vpiReleased - v.safeMarginRelease;
+        } else {
+            uint256 freeAvailable =
+                x.cash - lockedBefore + v.vpiReleased + (v.terminal ? v.liquidationReserveReleased : 0);
+            v.freeConsumed = _min(due, freeAvailable);
+            due -= v.freeConsumed;
+            v.releasedMarginConsumed = _min(due, v.safeMarginRelease);
+            due -= v.releasedMarginConsumed;
+            v.actionWaived = due;
         }
-        v.spendableActionConsumed = spent[0];
-        v.freeConsumed = spent[1];
-        v.releasedMarginConsumed = spent[2];
-        v.committedMarginConsumed = spent[3];
-        v.actionWaived = due;
-        v.actionCash = v.actionAssessed - v.actionWithheld - due;
+        v.actionCash = v.actionAssessed - v.actionWithheld - v.actionWaived;
     }
 
     /// @dev Attribute the net action obligation using the model's economic priority: fee and positive VPI before

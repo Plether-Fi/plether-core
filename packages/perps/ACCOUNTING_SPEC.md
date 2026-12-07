@@ -1209,12 +1209,15 @@ Required properties:
 
 - full closes withhold new price gains and settle dedicated VPI backing first, then collect generic action charges
   from spendable action reserve, free settlement (including released liquidation reserve and unused VPI backing),
-  safely released pledge from the current close, previously released top-ups, and finally committed-order margin in
-  FIFO order. A waiver at the engine settlement boundary implies no eligible cash remains,
-- partial closes retain the current health- and terminal-cap-safe pledge funding policy, but cannot use released
-  liquidation reserve or committed-order margin for action charges. Previously released top-ups can fund the charge
-  before a remaining shortfall causes the partial close to reject. Liquidation's separate charge and bounty allocation
-  is unchanged,
+  safely released pledge from the current close, and previously released top-ups, preserving queued committed-order
+  margin and execution bounties and waiving any remaining shortfall. A waiver at the engine settlement boundary implies
+  no eligible non-committed cash remains,
+- partial closes evaluate carry, pro-rata release, and residual health strictly against ordinary (non-protected) pledge,
+  retain the health- and terminal-cap-safe pledge funding policy, and must fund non-withheld, non-VPI action charges
+  strictly from spendable action reserve, released VPI backing, and safe margin release (never free settlement,
+  released liquidation reserve, protected top-ups, or committed-order margin); any remaining shortfall rejects the
+  partial close (`PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE`). Liquidation's separate charge and bounty allocation is
+  unchanged,
 - when a partial close nets a price loss against a same-account claim, the final residual must also retain at least
   its positive pre-close equity-to-notional ratio at the execution price, measured after carry and rounded up,
 - price-loss write-off never creates a receivable; a partial close still requires a healthy residual position and
@@ -1235,7 +1238,9 @@ Required properties:
   only to actually installed PnL pledge and same-account claim state after settlement. Deferred VPI enters full LP NAV
   through the separate `Rplus`/`Rminus` correction; arbitrary reserve overfunding never increases either price `K` or
   VPI receivables,
-- a user must not shield full-close action charges by parking otherwise reachable settlement in queued committed margin,
+- an unhealthy, carry-delinquent, or VPI-underfunded live position cannot queue an open or flip behind a full close
+  (`queuedExitOpenRevertCode`), preventing a trader from sheltering reachable settlement behind a full-close waiver
+  while keeping healthy queued committed-order margin isolated from terminal waivers,
 - carry-adjusted close loss must be planned once and consumed live from that same canonical loss amount,
 - price-gain-withheld or cash-collected frozen spread becomes LP revenue and never treasury margin; same-account claim
   netting remains exclusive to exact price loss,

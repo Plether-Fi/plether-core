@@ -804,7 +804,10 @@ post-position equity and an inclusive maximum post-leverage. Zero is an actual z
 that is separately required nonzero cannot use zero; integrations use the field type's maximum to express no
 practical ceiling. In particular, a fresh external request, including an attached protection parent, must supply the
 current nonzero execution-config hash. Only Router-authenticated TP/SL triggered or retried close attempts use zero as
-the internal unpinned marker. A terminal full close skips only the post-position equity and leverage checks because no
+the internal unpinned marker. Fresh close orders must leave `minPostPositionEquityAssets` at zero and
+`maxPostLeverageBps` at `type(uint32).max`; nonzero equity floors or finite leverage ceilings revert at commit with
+`OrderRouter__ClosePositionBoundsUnsupported` (zero leverage still reverts as `OrderRouter__ZeroPostLeverageBound`).
+A terminal full close also skips post-position equity and leverage checks because no
 position survives. Gross account debit
 includes settlement value lost or charged, consumed trader-claim value, and the
 reserved execution bounty; post-settlement balance means total internal settlement custody, including locked value.
@@ -1043,19 +1046,27 @@ expiry or terminal cleanup.
 ### Protected top-ups
 
 A margin top-up made while the account has pending orders becomes protected active pledge. It contributes to the
-live position's price equity and liquidation buffer. Open and increase orders exclude this part of the pledge when
-checking initial margin and caller-pinned equity or leverage bounds.
+live position's price equity and liquidation buffer. Open, increase, and partial-close orders exclude this part of the
+pledge when evaluating carry realization, pro-rata release, initial margin, residual health, and caller-pinned equity
+or leverage bounds; fresh close orders reject caller-pinned post-position equity and leverage bounds at commit, and
+close `maxGrossAccountDebitAssets` bounds evaluate against assessed price loss plus non-carry action charges so
+post-commit top-ups or deposits cannot turn queued closes or follow-on increases into free options.
 
-A close can move unused protected pledge into the released top-up balance. Released top-ups stay locked while the
-account has pending orders, including after a full close with a queued follower. Closes and liquidations can collect
-carry and separate action charges from that balance. Opening orders and withdrawals use ordinary available
-settlement. Price losses use the active PnL pledge and nettable same-account claim. The dedicated liquidation
-reserve funds the configured liquidation charge.
+A full close can move unused protected pledge into the released top-up balance, whereas partial closes leave protected
+active pledge untouched on the surviving position. Released top-ups stay locked while the account has pending orders,
+including after a full close with a queued follower. Full closes and liquidations can collect carry and separate action
+charges from that balance. Opening orders and withdrawals use ordinary available settlement. Price losses use the
+active PnL pledge and nettable same-account claim. The dedicated liquidation reserve funds the configured liquidation
+charge.
 
-For an action charge, the settlement plan applies eligible gain withholding, dedicated VPI backing, spendable action
-reserve, ordinary free settlement, and any safe pledge release from the current close. The plan then uses previously
-released top-ups before reaching committed order margin on terminal settlement or applying the existing rules for an
-unpaid remainder.
+For an action charge, a partial close must fund its non-withheld, non-VPI obligation strictly from spendable action
+reserve, released VPI backing, and safe ordinary-pledge release from the current close, rejecting with
+`PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE` otherwise so post-commit deposits or top-ups cannot toggle partial-close
+admission. A full close applies eligible gain withholding, dedicated VPI backing, spendable action reserve, ordinary
+free settlement (including released liquidation reserve), safe pledge release from the current close, and previously
+released top-ups, waiving any remaining shortfall without consuming queued committed order margin; to prevent
+waiver-shielding, admission rejects queuing an open or flip behind a full close when the live position is unhealthy,
+carry-delinquent, or VPI-underfunded.
 
 Finalizing the last pending order makes the remaining protected active pledge eligible for opens and frees the
 remaining released balance. This changes which funds are available for future settlement. Carry continues to
@@ -1097,8 +1108,12 @@ The perps system uses LP-capital carry instead of a side-to-side rate mechanism.
   account debt; projected flat-rate carry remains due at the next Engine or explicit checkpoint. An atomic Router
   settlement may separately advance carry while synchronizing the oracle mark
 - destination: realized carry becomes LP trading revenue
-- collection priority: ordinary activity collects from eligible active pledge and then free settlement. Close and
-  liquidation settlement collect from the full active pledge, then free settlement, then previously released top-ups.
+- collection priority: ordinary activity collects from eligible active pledge and then free settlement. On an open or
+  increase, any pending carry beyond eligible active pledge and unrelated free settlement is funded out of the order's
+  own released margin (`openMarginAfterCarry`), locking that much less pledge so a post-commit deposit cannot flip a
+  carry-drained increase from `MARGIN_DRAINED_BY_FEES` into a fill. Partial closes likewise exclude protected top-ups,
+  while full-close and liquidation settlement collect from the full active pledge, then free settlement, then
+  previously released top-ups.
 - projection: planners and account views share `projectCarryLoss` for post-carry buckets. Its output must not alias
   raw custody. Ledger diagnostics retain raw values. The planner updates side margin, the position carry checkpoint,
   arrears and pool revenue together, using maximum profit and the global index. Carry accrual is independent of
@@ -1474,7 +1489,7 @@ remain in [ACCOUNTING_SPEC.md](ACCOUNTING_SPEC.md); external call signatures and
    LP-owned spread replaces the adverse-confidence price shift on this voluntary close.
 2. Price settlement uses same-account claim and PnL pledge up to the collectible cap. The canonical plan funds
    separate action obligations from eligible gain withholding, protected VPI backing, spendable action reserve,
-   free settlement, released top-ups, and committed order margin.
+   free settlement, and released top-ups, preserving queued committed order margin and execution bounties.
 3. Collected spread belongs to LPs. Any terminally uncollectible spread is recorded as `frozenSpreadWaivedAssets`, and
    excess price loss is recorded as `PriceLossWrittenOff`; neither creates a new liability or deficit.
 4. The Engine removes the position and curve. Terminal close liveness does not waive oracle validation, FIFO,

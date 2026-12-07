@@ -220,9 +220,8 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
             _applyCarryAndMark(clampedPrice, publishTime);
         }
 
-        StoredPosition storage pos = _positions[account];
-        if (pos.lots > 0) {
-            _realizeCarryFromSettlement(account, pos);
+        if (_positions[account].lots > 0) {
+            _realizeCarryFromSettlement(account);
         }
     }
 
@@ -351,6 +350,29 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         revert OwnableInvalidOwner(address(0));
     }
 
+    function _staticCallEqualsWord(
+        address target,
+        bytes4 selector,
+        uint256 expected
+    ) private view returns (bool ok) {
+        if (target.code.length == 0) {
+            return false;
+        }
+        // Compact staticcall keeps the engine deployable while validating one-time dependency bindings.
+        assembly ("memory-safe") {
+            mstore(0, selector)
+            let success := staticcall(gas(), target, 0, 4, 0, 32)
+            ok := and(and(success, eq(returndatasize(), 32)), eq(mload(0), expected))
+        }
+    }
+
+    function _applySignedDelta(
+        uint256 current,
+        int256 delta
+    ) private pure returns (uint256) {
+        return delta >= 0 ? current + uint256(delta) : current - uint256(-delta);
+    }
+
     /// @notice Atomically configures the planner, settlement sidecar, and engine admin exactly once.
     /// @dev Callable only by the owner. The sidecar must be contract code whose `ENGINE()` is this engine, and the
     ///      admin must report this engine from `engine()`. The planner address is stored without an interface probe.
@@ -368,24 +390,11 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         if (address(planner) != address(0) || address(settlementSidecar) != address(0) || admin != address(0)) {
             revert CfdEngine__DependenciesAlreadySet();
         }
-        if (settlementSidecar_.code.length == 0) {
+        uint256 selfWord = uint256(uint160(address(this)));
+        if (!_staticCallEqualsWord(settlementSidecar_, ICfdEngineSettlementSidecar.ENGINE.selector, selfWord)) {
             revert CfdEngine__InvalidSettlementSidecar();
         }
-        try ICfdEngineSettlementSidecar(settlementSidecar_).ENGINE() returns (address settlementEngine) {
-            if (settlementEngine != address(this)) {
-                revert CfdEngine__InvalidSettlementSidecar();
-            }
-        } catch {
-            revert CfdEngine__InvalidSettlementSidecar();
-        }
-        bool adminBound;
-        // Compact staticcall keeps the engine deployable while validating the admin's `engine()` binding.
-        assembly ("memory-safe") {
-            mstore(0, shl(224, 0xc9d4623f))
-            let success := staticcall(gas(), admin_, 0, 4, 0, 32)
-            adminBound := and(and(success, eq(returndatasize(), 32)), eq(mload(0), address()))
-        }
-        if (!adminBound) {
+        if (!_staticCallEqualsWord(admin_, bytes4(keccak256("engine()")), selfWord)) {
             revert CfdEngine__InvalidAdmin();
         }
         planner = ICfdEnginePlanner(planner_);
@@ -406,8 +415,10 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
             revert CfdEngine__PoolAlreadySet();
         }
         if (
-            _pool.code.length == 0 || ICfdEnginePoolBinding(_pool).settlementToken() != address(settlementToken)
-                || ICfdEnginePoolBinding(_pool).ENGINE() != address(this)
+            !_staticCallEqualsWord(
+                    _pool, ICfdEnginePoolBinding.settlementToken.selector, uint256(uint160(address(settlementToken)))
+                )
+                || !_staticCallEqualsWord(_pool, ICfdEnginePoolBinding.ENGINE.selector, uint256(uint160(address(this))))
         ) {
             revert CfdEngine__InvalidPool();
         }
@@ -423,19 +434,11 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         if (address(terminalNavBook) != address(0)) {
             revert CfdEngine__TerminalNavBookAlreadySet();
         }
-        if (terminalNavBook_ == address(0) || terminalNavBook_.code.length == 0) {
-            revert CfdEngine__InvalidTerminalNavBook();
-        }
-        ITerminalNavBookV2 candidate = ITerminalNavBookV2(terminalNavBook_);
-        try candidate.validateEngineBinding() returns (bool valid) {
-            if (!valid) {
-                revert CfdEngine__InvalidTerminalNavBook();
-            }
-        } catch {
+        if (!_staticCallEqualsWord(terminalNavBook_, ITerminalNavBookV2.validateEngineBinding.selector, 1)) {
             revert CfdEngine__InvalidTerminalNavBook();
         }
 
-        terminalNavBook = candidate;
+        terminalNavBook = ITerminalNavBookV2(terminalNavBook_);
         emit TerminalNavBookSet(terminalNavBook_);
     }
 
@@ -536,7 +539,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         }
 
         bytes32 expectedOldHash = _beginTerminalCurveMutation(account);
-        _realizeCarryFromSettlement(account, pos);
+        _realizeCarryFromSettlement(account);
 
         clearinghouse.lockPositionTopUp(account, amount);
         _sideState(pos.side).totalMargin += amount;
@@ -572,13 +575,12 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
             revert CfdEngine__NotClearinghouse();
         }
 
-        StoredPosition storage pos = _positions[account];
-        if (pos.lots == 0) {
+        if (_positions[account].lots == 0) {
             return;
         }
 
         bytes32 expectedOldHash = _beginTerminalCurveMutation(account);
-        _realizeCarryFromSettlement(account, pos);
+        _realizeCarryFromSettlement(account);
         _endTerminalCurveMutation(account, expectedOldHash);
     }
 
@@ -606,7 +608,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         bytes32 expectedOldHash = _beginTerminalCurveMutation(account);
         StoredPosition storage pos = _positions[account];
         if (pos.lots > 0) {
-            _realizeCarryFromSettlement(account, pos);
+            _realizeCarryFromSettlement(account);
         } else {
             _advanceCarryIndex(block.timestamp);
         }
@@ -1112,7 +1114,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
 
     function _revertIfOpenInvalidTyped(
         CfdEnginePlanTypes.OpenRevertCode code
-    ) internal view {
+    ) internal pure {
         if (code == CfdEnginePlanTypes.OpenRevertCode.OK) {
             return;
         }
@@ -1124,7 +1126,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
 
     function _revertIfCloseInvalidTyped(
         CfdEnginePlanTypes.CloseRevertCode code
-    ) internal view {
+    ) internal pure {
         if (code == CfdEnginePlanTypes.CloseRevertCode.OK) {
             return;
         }
@@ -1201,9 +1203,8 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     function settlementRealizeCarry(
         address account
     ) external onlySettlementSidecar {
-        StoredPosition storage pos = _positions[account];
-        if (pos.lots > 0) {
-            _realizeCarryFromSettlement(account, pos);
+        if (_positions[account].lots > 0) {
+            _realizeCarryFromSettlement(account);
         }
     }
 
@@ -1234,21 +1235,9 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         int256 entryNotionalDelta
     ) external onlySettlementSidecar {
         SideState storage sideState = _sideState(side);
-        if (maxProfitDelta >= 0) {
-            sideState.maxProfitAssets += uint256(maxProfitDelta);
-        } else {
-            sideState.maxProfitAssets -= uint256(-maxProfitDelta);
-        }
-        if (openInterestDelta >= 0) {
-            sideState.openInterest += uint256(openInterestDelta);
-        } else {
-            sideState.openInterest -= uint256(-openInterestDelta);
-        }
-        if (entryNotionalDelta >= 0) {
-            sideState.entryNotional += uint256(entryNotionalDelta);
-        } else {
-            sideState.entryNotional -= uint256(-entryNotionalDelta);
-        }
+        sideState.maxProfitAssets = _applySignedDelta(sideState.maxProfitAssets, maxProfitDelta);
+        sideState.openInterest = _applySignedDelta(sideState.openInterest, openInterestDelta);
+        sideState.entryNotional = _applySignedDelta(sideState.entryNotional, entryNotionalDelta);
     }
 
     /// @notice Consumes previously recorded trader-claim balance during settlement.
@@ -1336,9 +1325,8 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         uint64 publishTime
     ) internal {
         bytes32 expectedOldHash = _beginTerminalCurveMutation(delta.account);
-        StoredPosition storage pos = _positions[delta.account];
-        if (pos.lots > 0) {
-            _realizeCarryFromSettlement(delta.account, pos);
+        if (_positions[delta.account].lots > 0) {
+            _realizeCarryFromSettlement(delta.account);
         } else {
             // A historical fill can predate the cached mark, so settlement may leave mark state untouched.
             // Checkpoint elapsed carry before installing the new maximum-profit exposure.
@@ -1356,9 +1344,13 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         uint64 publishTime
     ) internal {
         bytes32 expectedOldHash = _beginTerminalCurveMutation(delta.account);
-        StoredPosition storage pos = _positions[delta.account];
-        CfdTypes.Side marginSide = pos.side;
-        _realizeCarryFromSettlement(delta.account, pos, true);
+        CfdTypes.Side marginSide = _positions[delta.account].side;
+        // Branch on literal booleans so Yul reuses the two existing specializations instead of emitting a third copy.
+        if (delta.deletePosition) {
+            _realizeCarryFromSettlement(delta.account, true);
+        } else {
+            _realizeCarryFromSettlement(delta.account);
+        }
         CfdTypes.Position memory currentPosition = _loadPosition(delta.account);
         settlementSidecar.executeClose(delta, currentPosition, publishTime);
         emit PositionClosed(delta.account, marginSide, delta.sizeDelta, delta.price, delta.realizedPnlAssets);
@@ -1375,7 +1367,7 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         address keeper
     ) internal returns (uint256 keeperBountyAssets) {
         bytes32 expectedOldHash = _beginTerminalCurveMutation(delta.account);
-        _realizeCarryFromSettlement(delta.account, _positions[delta.account], true);
+        _realizeCarryFromSettlement(delta.account, true);
         bool syncKeeper = delta.keeperBountyAssets > 0 && keeper != delta.account && _positions[keeper].lots > 0;
         bytes32 keeperExpectedOldHash;
         if (syncKeeper) {
@@ -1453,17 +1445,16 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
     }
 
     function _realizeCarryFromSettlement(
-        address account,
-        StoredPosition storage pos
+        address account
     ) internal returns (uint256) {
-        return _realizeCarryFromSettlement(account, pos, false);
+        return _realizeCarryFromSettlement(account, false);
     }
 
     function _realizeCarryFromSettlement(
         address account,
-        StoredPosition storage pos,
         bool includeProtected
     ) internal returns (uint256 realizedCarryAssets) {
+        StoredPosition storage pos = _positions[account];
         uint256 carryDueAssets = _checkpointPositionCarry(account, pos);
         if (carryDueAssets == 0) {
             return 0;

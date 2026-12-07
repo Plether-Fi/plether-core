@@ -170,7 +170,7 @@ contract MockUSDGPerpsLifecycleTest is Test {
             maxPostPositionSize: POSITION_SIZE,
             minPostSettlementBalanceAssets: isClose ? 0 : 8800e6,
             minPostPositionEquityAssets: 0,
-            maxPostLeverageBps: 200_000
+            maxPostLeverageBps: isClose ? type(uint32).max : 200_000
         });
         vm.prank(TRADER);
         uint64 orderId = deployed.router.commitOrder(request);

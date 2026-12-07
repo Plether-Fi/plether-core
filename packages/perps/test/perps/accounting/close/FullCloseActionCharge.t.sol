@@ -86,27 +86,23 @@ contract FullCloseActionChargeTest is CfdClosePreviewTestBase {
         assertTrue(d.valid);
         if (exhaustPledge) {
             assertEq(d.unlockMarginAssets, 0);
-            assertGt(d.actionCommittedMarginConsumedAssets, 20e6);
-            assertLt(d.actionCommittedMarginConsumedAssets, 120e6);
-            assertEq(
-                d.actionCommittedMarginConsumedAssets, d.actionChargeAssessedAssets - d.liquidationReserveReleaseAssets
-            );
+            assertEq(d.actionCommittedMarginConsumedAssets, 0);
+            assertEq(d.actionChargeCollectedAssets, d.liquidationReserveReleaseAssets);
+            assertEq(d.actionChargeWaivedAssets, d.actionChargeAssessedAssets - d.liquidationReserveReleaseAssets);
+            assertGt(d.actionChargeWaivedAssets, 0);
         } else {
             assertEq(d.actionCommittedMarginConsumedAssets, 0);
+            assertEq(d.actionChargeWaivedAssets, 0);
         }
         // Execute at the engine boundary so the two unrelated router orders stay pending.
         _close(ACCOUNT, CfdTypes.Side.LONG, SIZE, price);
         IMarginClearinghouse.OrderReservation memory first = clearinghouse.getOrderReservation(firstId);
         IMarginClearinghouse.OrderReservation memory second = clearinghouse.getOrderReservation(secondId);
-        assertEq(first.remainingAmountAssets, exhaustPledge ? 0 : 20e6);
-        assertEq(second.remainingAmountAssets, exhaustPledge ? 120e6 - d.actionCommittedMarginConsumedAssets : 100e6);
-        assertEq(
-            clearinghouse.getLockedMarginBuckets(ACCOUNT).committedOrderMarginAssets,
-            120e6 - d.actionCommittedMarginConsumedAssets
-        );
+        assertEq(first.remainingAmountAssets, 20e6);
+        assertEq(second.remainingAmountAssets, 100e6);
+        assertEq(clearinghouse.getLockedMarginBuckets(ACCOUNT).committedOrderMarginAssets, 120e6);
         assertEq(clearinghouse.totalBountyReservationsAssets(ACCOUNT), protectedBounties);
         assertEq(clearinghouse.actionReserveAssets(ACCOUNT), protectedBounties);
-        assertEq(d.actionChargeWaivedAssets, 0);
     }
 
     function testFuzz_FullClose_WaiverImpliesNoEligibleCashAtEngineBoundary(

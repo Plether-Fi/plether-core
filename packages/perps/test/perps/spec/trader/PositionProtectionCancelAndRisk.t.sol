@@ -88,8 +88,8 @@ contract PositionProtectionCancelAndRiskTest is PositionProtectionFixture {
         request.bounds.maxActionChargeAssets = 123e6;
         request.bounds.maxExplicitFeesAssets = 45e6;
         request.bounds.maxPostPositionSize = 0;
-        request.bounds.minPostPositionEquityAssets = 19e6;
-        request.bounds.maxPostLeverageBps = 1;
+        request.bounds.minPostPositionEquityAssets = 0;
+        request.bounds.maxPostLeverageBps = type(uint32).max;
         uint64 nextBefore = router.nextCommitId();
         uint256 refund = protectionViews.getPositionProtection(protectionId).triggerBountyAssets;
         uint256 freeBefore = _freeSettlementAssets(ALICE);
@@ -269,6 +269,20 @@ contract PositionProtectionCancelAndRiskTest is PositionProtectionFixture {
             protectionId,
             request,
             abi.encodeWithSelector(IOrderRouterErrors.OrderRouter__ZeroPostLeverageBound.selector)
+        );
+        request = _manualCloseRequest(CfdTypes.Side.LONG);
+        request.bounds.minPostPositionEquityAssets = 1;
+        _expectCancelAndCommitCloseRevert(
+            protectionId,
+            request,
+            abi.encodeWithSelector(IOrderRouterErrors.OrderRouter__ClosePositionBoundsUnsupported.selector)
+        );
+        request = _manualCloseRequest(CfdTypes.Side.LONG);
+        request.bounds.maxPostLeverageBps = type(uint32).max - 1;
+        _expectCancelAndCommitCloseRevert(
+            protectionId,
+            request,
+            abi.encodeWithSelector(IOrderRouterErrors.OrderRouter__ClosePositionBoundsUnsupported.selector)
         );
     }
 

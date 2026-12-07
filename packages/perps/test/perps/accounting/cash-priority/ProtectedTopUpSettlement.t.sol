@@ -190,9 +190,20 @@ contract ProtectedTopUpSettlementTest is Test {
         snapshot = _snapshot(carryOutstanding);
         snapshot.traderClaimBalanceForAccount = 300e6;
         snapshot.totalTraderClaimBalanceAssets = 300e6;
-        CfdEnginePlanTypes.CloseDelta memory delta = planner.planClose(snapshot, order, snapshot.lastMarkPrice);
-        assertTrue(delta.valid);
-        assertEq(delta.realizedCarryAssets, carryOutstanding);
+        // Partial closes keep protected pledge and released top-ups isolated, so uncovered carry rejects.
+        CfdEnginePlanTypes.CloseDelta memory partialDelta = planner.planClose(snapshot, order, snapshot.lastMarkPrice);
+        assertFalse(partialDelta.valid);
+        assertEq(
+            uint8(partialDelta.revertCode),
+            uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE)
+        );
+        assertEq(partialDelta.realizedCarryAssets, 0);
+
+        // Full closes still collect the remaining carry from protected pledge and released top-ups.
+        order.sizeDelta = snapshot.position.size;
+        CfdEnginePlanTypes.CloseDelta memory fullDelta = planner.planClose(snapshot, order, snapshot.lastMarkPrice);
+        assertTrue(fullDelta.valid);
+        assertEq(fullDelta.realizedCarryAssets, carryOutstanding);
     }
 
     function testFuzz_CarryProjectionMatchesProtectedCustody(

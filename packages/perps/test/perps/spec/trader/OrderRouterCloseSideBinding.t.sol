@@ -189,17 +189,18 @@ contract OrderRouterCloseSideBindingTest is SourceBoundBountyFixture {
         OrderV3Types.OrderReceipt memory receipt =
             _bountyExecute(first, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         (uint256 pledged, uint256 released) = clearinghouse.protectedTopUps(trader);
-        assertGt(pledged, 0);
-        assertGt(released, 0);
-        assertEq(pledged + released, topUp);
+        assertEq(pledged, topUp);
+        assertEq(released, 0);
         assertLe(pledged, clearinghouse.pnlPledgeAssets(trader));
         uint256 freeBeforeDrain = clearinghouse.getFreeBuyingPowerAssets(trader);
         assertEq(receipt.economics.close.postFreeSettlementAssets, freeBeforeDrain);
 
         _bountyExpire(last, BOUNTY_KEEPER);
-        (pledged,) = clearinghouse.protectedTopUps(trader);
+        (pledged, released) = clearinghouse.protectedTopUps(trader);
         assertEq(pledged, 0);
-        assertEq(clearinghouse.getFreeBuyingPowerAssets(trader), freeBeforeDrain + released);
+        assertEq(released, 0);
+        assertEq(clearinghouse.eligiblePositionMarginAssets(trader), clearinghouse.pnlPledgeAssets(trader));
+        assertEq(clearinghouse.getFreeBuyingPowerAssets(trader), freeBeforeDrain);
     }
 
     function test_RouterRejectsIncreaseWithInsufficientEligibleMargin() public {
