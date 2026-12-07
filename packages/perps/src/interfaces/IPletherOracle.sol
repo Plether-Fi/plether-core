@@ -471,8 +471,9 @@ interface IPletherOracle {
     function adverseConfidenceMultiplierBps() external view returns (uint256);
 
     /// @notice Returns the newest component publish time accepted by a live `PoolReconcile` update.
-    /// @dev Live historical order fills are floored at this timestamp so orders committed before an LP epoch
-    ///      settlement cannot execute on an oracle tick older than the mark that settled the pool.
+    /// @dev Live historical order fills start strictly after this timestamp (`lastPoolReconcilePublishTime + 1`) so
+    ///      orders committed before an LP epoch settlement cannot execute on an oracle tick older than (or earlier
+    ///      within the same second as) the mark that settled the pool.
     /// @return Publish timestamp in Unix seconds, or zero before any live `PoolReconcile` update.
     function lastPoolReconcilePublishTime() external view returns (uint64);
 

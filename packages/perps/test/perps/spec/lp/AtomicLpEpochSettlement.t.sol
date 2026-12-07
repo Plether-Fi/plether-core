@@ -140,7 +140,6 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
 
         vm.prank(CAROL);
         uint64 closeId = router.commitOrder(CfdTypes.Side.SHORT, 10_000e18, 0, 95_000_000, true);
-        bytes[] memory closeUpdate = _mockPythUpdateData(1e8);
         vm.prank(BOB);
         uint64 openId = router.commitOrder(CfdTypes.Side.LONG, 3000e18, 500e6, 95_000_000, false);
 
@@ -149,7 +148,7 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
         assertGt(juniorVault.claimableRedeemRequest(redeemId, ALICE), 0, "the LP receives unreserved cash");
         assertGt(juniorVault.pendingRedeemRequest(redeemId, ALICE), 0, "the rest remains queued");
 
-        router.executeOrder(closeId, closeUpdate);
+        router.executeOrder(closeId, _mockPythUpdateData(1e8));
         (uint256 remainingShort,,,,,,) = engine.positions(CAROL);
         assertEq(remainingShort, 0, "the opposing close executes first");
 
@@ -1118,20 +1117,27 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
             vm.warp(commitTime + 2);
             vm.roll(vm.getBlockNumber() + 1);
 
-            // Settle the LP epoch on the dip; this raises the oracle's historical floor to commitTime + 2.
+            // Settle the LP epoch on the dip; fills now start strictly after commitTime + 2 (at commitTime + 3).
             router.settleLpEpoch(_uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
             assertEq(pletherOracle.lastPoolReconcilePublishTime(), commitTime + 2);
             assertEq(engine.terminalNavSnapshot().terminalLpPriceDeltaAssets, int256(pledge));
 
-            // Executing the pre-committed close on the older commitTime + 1 cap tick must be rejected as unavailable.
+            // Executing the pre-committed close on the older commitTime + 1 cap tick or same-second commitTime + 2
+            // tick must both be rejected as unavailable.
             OrderV3Types.ExecutionResult memory olderCapAttempt =
                 router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 1, commitTime));
             assertEq(uint8(olderCapAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
             assertEq(uint8(olderCapAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
+            OrderV3Types.ExecutionResult memory sameSecondAttempt =
+                router.executeOrder(closeId, _uniqueBasketData(CAP_PRICE, commitTime + 2, commitTime + 1));
+            assertEq(uint8(sameSecondAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
+            assertEq(
+                uint8(sameSecondAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable)
+            );
             (uint256 sizeStillOpen,,,,,,) = engine.positions(TRADER);
-            assertEq(sizeStillOpen, 100_000e18, "older cap tick must not close the short");
+            assertEq(sizeStillOpen, 100_000e18, "older or same-second cap tick must not close the short");
 
-            // Waiting for a later rebound tick also fails parsePriceFeedUpdatesUnique because prevPublishTime >= 102.
+            // Waiting for a later rebound tick also fails parsePriceFeedUpdatesUnique because prevPublishTime >= 103.
             vm.warp(commitTime + 5);
             vm.roll(vm.getBlockNumber() + 1);
             OrderV3Types.ExecutionResult memory reboundAttempt =
@@ -1139,9 +1145,9 @@ contract AtomicLpEpochSettlementTest is AtomicLpEpochSettlementTestFixture {
             assertEq(uint8(reboundAttempt.status), uint8(OrderV3Types.LifecycleStatus.Pending));
             assertEq(uint8(reboundAttempt.pendingReason), uint8(OrderV3Types.PendingReason.HistoricalPriceUnavailable));
 
-            // Only the commitTime + 2 dip tick satisfies the unique floor, collecting the full pledge into the pool.
+            // Only the commitTime + 3 post-reconcile dip tick satisfies the strict floor, collecting the full pledge.
             OrderV3Types.ExecutionResult memory dipClose =
-                router.executeOrder(closeId, _uniqueBasketData(dipPrice, commitTime + 2, commitTime + 1));
+                router.executeOrder(closeId, _uniqueBasketData(dipPrice, commitTime + 3, commitTime + 2));
             assertEq(uint8(dipClose.status), uint8(OrderV3Types.LifecycleStatus.Executed));
             (uint256 sizeAfter,,,,,,) = engine.positions(TRADER);
             assertEq(sizeAfter, 0, "dip tick must execute the close");

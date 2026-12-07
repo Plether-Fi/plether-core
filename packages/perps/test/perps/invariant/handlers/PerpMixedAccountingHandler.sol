@@ -1829,8 +1829,10 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
                 continue;
             }
             uint256 committedAt = orders.order(id).commitTime;
-            uint256 minPublishTime =
-                committedAt + 1 > lastPoolReconcilePublishTime ? committedAt + 1 : lastPoolReconcilePublishTime;
+            uint256 minPublishTime = committedAt + 1;
+            if (lastPoolReconcilePublishTime != 0 && lastPoolReconcilePublishTime >= minPublishTime) {
+                minPublishTime = lastPoolReconcilePublishTime + 1;
+            }
             if (
                 latestAuthoredTick.publishTime >= minPublishTime && latestAuthoredTick.publishTime <= committedAt + 15
                     && latestAuthoredTick.previousPublishTime < minPublishTime
@@ -1851,8 +1853,10 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
         for (uint256 j; j < ids.length; ++j) {
             uint64 id = ids[j];
             uint256 committedAt = orders.order(id).commitTime;
-            uint256 minPublishTime =
-                committedAt + 1 > lastPoolReconcilePublishTime ? committedAt + 1 : lastPoolReconcilePublishTime;
+            uint256 minPublishTime = committedAt + 1;
+            if (lastPoolReconcilePublishTime != 0 && lastPoolReconcilePublishTime >= minPublishTime) {
+                minPublishTime = lastPoolReconcilePublishTime + 1;
+            }
             HistoricalTick memory existing = historicalOrderTicks[id];
             if (existing.available && existing.publishTime >= minPublishTime) {
                 continue;

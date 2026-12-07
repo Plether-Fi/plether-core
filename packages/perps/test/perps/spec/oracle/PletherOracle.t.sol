@@ -879,15 +879,15 @@ contract PletherOracleTest is Test {
         assertEq(oracle.lastPoolReconcilePublishTime(), 3602);
 
         uint256[] memory cachedTimes = new uint256[](2);
-        cachedTimes[0] = 3601;
-        cachedTimes[1] = 3601;
-        IPletherOracle.BatchOrderPriceCache memory olderCache = IPletherOracle.BatchOrderPriceCache({
+        cachedTimes[0] = 3602;
+        cachedTimes[1] = 3602;
+        IPletherOracle.BatchOrderPriceCache memory sameSecondCache = IPletherOracle.BatchOrderPriceCache({
             hasHistoricalBasket: true,
             minReusableCommitTime: 3600,
             price: 100_000_000,
             confidence: 0,
-            publishTime: 3601,
-            oldestPublishTime: 3601,
+            publishTime: 3602,
+            oldestPublishTime: 3602,
             componentPublishTimes: cachedTimes
         });
         IPletherOracle.OrderExecutionRequest memory request = IPletherOracle.OrderExecutionRequest({
@@ -898,14 +898,20 @@ contract PletherOracleTest is Test {
             revertOnHistoricalUnavailable: false
         });
 
-        // Cache predating lastPoolReconcilePublishTime must not be reused; fallback parses the fresh tick at 3602.
+        // Cache at or before lastPoolReconcilePublishTime (3602) must not be reused; same-second unique ticks also fail.
         pyth.setAllUniquePrices(feedIds, 95_000_000, 0, int32(-8), 3602, 3601);
+        (bool sameSecondOk,,) =
+            oracle.updateBatchOrderExecutionPrice(address(this), _pythUpdateData(), request, sameSecondCache);
+        assertFalse(sameSecondOk, "same-second tick at PoolReconcile publishTime must not fill");
+
+        // Fallback parses the first strictly later second (3603 = lastPoolReconcilePublishTime + 1).
+        pyth.setAllUniquePrices(feedIds, 95_000_000, 0, int32(-8), 3603, 3602);
         (bool ok, IPletherOracle.PriceSnapshot memory snap, IPletherOracle.BatchOrderPriceCache memory nextCache) =
-            oracle.updateBatchOrderExecutionPrice(address(this), _pythUpdateData(), request, olderCache);
-        assertTrue(ok, "fallback parse at reconcile floor must succeed");
-        assertEq(snap.publishTime, 3602, "older cache must not be reused below PoolReconcile floor");
-        assertEq(snap.markPrice, 95_000_000, "reconcile-floor tick price must be returned");
-        assertEq(nextCache.publishTime, 3602);
+            oracle.updateBatchOrderExecutionPrice(address(this), _pythUpdateData(), request, sameSecondCache);
+        assertTrue(ok, "fallback parse at reconcileFloor + 1 must succeed");
+        assertEq(snap.publishTime, 3603, "same-second cache must not be reused at PoolReconcile floor");
+        assertEq(snap.markPrice, 95_000_000, "strict post-reconcile tick price must be returned");
+        assertEq(nextCache.publishTime, 3603);
     }
 
     function _deployOracle(

@@ -1043,8 +1043,10 @@ contract PletherOracle is IPletherOracle, ReentrancyGuardTransient {
     ) internal view returns (uint256 minPublishTime) {
         minPublishTime = uint256(commitTime) + minOrderSettlementDelay;
         uint256 reconcileFloor = lastPoolReconcilePublishTime;
-        if (reconcileFloor > minPublishTime) {
-            minPublishTime = reconcileFloor;
+        // Pyth publishes multiple updates per second sharing `publishTime`, so historical fills start strictly after
+        // the LP reconciliation second (`reconcileFloor + 1`) and cannot consume an earlier sub-second tick.
+        if (reconcileFloor != 0 && reconcileFloor >= minPublishTime) {
+            minPublishTime = reconcileFloor + 1;
         }
     }
 
