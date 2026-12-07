@@ -55,6 +55,10 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
     ) external view {
         OrderValidationLib.ExecutionDomain memory domain = _domain(bountyAssets);
         _validateRequest(request, domain);
+        (uint256 liveSize,,,, CfdTypes.Side liveSide,,) = engine.positions(account);
+        if (liveSize != 0 && liveSide != request.side) {
+            revert OrderRouter__PredictableOpenInvalid(uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING));
+        }
         QueuedPosition memory position = _queuedPosition(account);
         if (position.exists && position.side != request.side) {
             revert OrderRouter__PredictableOpenInvalid(uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING));

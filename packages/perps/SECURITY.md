@@ -108,7 +108,7 @@ not advance these versions.
 
 The release-script `frozenCloseSpreadBps` default is `50` bps (0.50%). Both construction and timelocked updates reject zero and values above the `1,000` bps (10%) hard cap.
 
-`minOpenSlippageToleranceBps` defaults to `0` (disabled) and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. When nonzero, open/increase commits delegate to `OrderRecoverySidecar.validateOpenToleranceBand` to enforce that directional `targetPrice`, V3 financial `ExecutionBounds`, and planner initial-margin headroom (via `CfdOrderPolicyEvaluator.assessOrder`, or `CfdOrderPolicyEvaluator.validateOpenCommit` + notional/fee bounds on queued flips) hold across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]`, blocking tight-slippage, tight-bound, and 1-wei-margin free-option aborts inside that band.
+`minOpenSlippageToleranceBps` defaults to `0` (disabled) and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. When nonzero, open/increase commits delegate to `OrderRecoverySidecar.validateOpenToleranceBand` to enforce that directional `targetPrice`, V3 financial `ExecutionBounds`, and planner initial-margin headroom (via `CfdOrderPolicyEvaluator.assessOrder`) hold across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]`, blocking tight-slippage, tight-bound, and 1-wei-margin free-option aborts inside that band.
 
 The constructor `settlementBufferBps` default is `25` bps (0.25%). Timelocked updates accept the inclusive range
 `0..1,000` bps; zero disables the additional headroom without changing raw solvency or degraded-mode semantics.
@@ -732,9 +732,10 @@ Retryable failure leaves the same order `Pending`; users cannot cancel a queued 
 
 Admission projects only predecessors that have not expired, still match their pinned execution configuration
 (or use the internal unpinned marker), and have feasible fixed request bounds. Ignoring a predecessor in this
-projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. A full CLOSE
-may support a queued opposing OPEN, but its live `MUST_CLOSE_OPPOSING` preview cannot suppress invariant size,
-numeric-domain, or minimum new-position reserve-funding checks. Price-sensitive checks still use the ordinary
+projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. Opposing
+OPEN commits are rejected whenever a live opposing position exists (even if a full CLOSE is pending), preventing a
+tight-slippage close from gating a queued opposing open; same-side replacement opens still check invariant size,
+numeric-domain, and minimum new-position reserve-funding rules. Price-sensitive checks still use the ordinary
 fresh-mark policy; delayed execution can fail if a currently valid predecessor or market state later changes.
 
 Fresh OPEN preflight projects the same carry checkpoint and execution-bounty lock performed by commitment.

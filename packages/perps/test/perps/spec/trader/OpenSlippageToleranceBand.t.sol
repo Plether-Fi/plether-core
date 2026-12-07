@@ -415,65 +415,73 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         assertGt(closeId, 0);
     }
 
-    function test_QueuedFlipEnforcesTargetPriceBoundsAndMarginHeadroom() public {
-        _open(BOUNTY_TRADER, CfdTypes.Side.LONG, BOUNTY_SIZE, 250e6, BOUNTY_PRICE);
-        _setToleranceBps(TOLERANCE_BPS);
-        (, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+    function test_QueuedFlipRejectedEvenWithTightCloseOrWideBounds() public {
+        for (uint256 dir; dir < 2; ++dir) {
+            uint256 checkpoint = vm.snapshotState();
+            CfdTypes.Side liveSide = CfdTypes.Side(dir);
+            CfdTypes.Side opposingSide = liveSide == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
+            _open(BOUNTY_TRADER, liveSide, BOUNTY_SIZE, 250e6, BOUNTY_PRICE);
 
-        // Queue full close LONG first so the opposing SHORT open enters the queued-flip branch.
-        OrderV3Types.OrderRequest memory closeReq = _bountyRequest(CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
-        vm.prank(BOUNTY_TRADER);
-        router.commitOrder(closeReq);
+            // Queue a full close (even with tight targetPrice = commitPrice, which is unconstrained on closes).
+            OrderV3Types.OrderRequest memory closeReq = _bountyRequest(liveSide, true, BOUNTY_SIZE, 0);
+            closeReq.targetPrice = BOUNTY_PRICE;
+            vm.prank(BOUNTY_TRADER);
+            uint64 closeId = router.commitOrder(closeReq);
 
-        // Tight targetPrice on queued flip SHORT reverts.
-        OrderV3Types.OrderRequest memory tightFlip =
-            _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, 250e6, highPrice - 1);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight.selector,
-                highPrice - 1,
-                highPrice
-            )
-        );
-        vm.prank(BOUNTY_TRADER);
-        router.commitOrder(tightFlip);
+            // Even with minOpenSlippageToleranceBps == 0, queueing an opposing open behind a pending close reverts.
+            OrderV3Types.OrderRequest memory flip0 = _openRequest(
+                opposingSide, BOUNTY_SIZE, 250e6, opposingSide == CfdTypes.Side.LONG ? 1 : engine.CAP_PRICE()
+            );
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING)
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(flip0);
 
-        // Tight maxExecutionNotionalAssets on queued flip reverts.
-        uint256 lots = BOUNTY_SIZE / CfdTypes.SIZE_QUANTUM;
-        uint256 commitNotional = lots * BOUNTY_PRICE;
-        uint256 highNotional = lots * highPrice;
-        OrderV3Types.OrderRequest memory tightNotionalFlip =
-            _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, 250e6, highPrice);
-        tightNotionalFlip.bounds.maxExecutionNotionalAssets = commitNotional;
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
-                OrderV3Types.ConstraintKind.ExecutionNotional,
-                highNotional,
-                commitNotional
-            )
-        );
-        vm.prank(BOUNTY_TRADER);
-        router.commitOrder(tightNotionalFlip);
+            // With minOpenSlippageToleranceBps > 0, queueing an opposing open with wide bounds also reverts.
+            _setToleranceBps(TOLERANCE_BPS);
+            (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+            // Re-queue a fresh close since the 72h timelock warp expired the previous one.
+            vm.prank(BOUNTY_KEEPER);
+            router.expireOrder(closeId);
+            OrderV3Types.OrderRequest memory freshClose = _bountyRequest(liveSide, true, BOUNTY_SIZE, 0);
+            freshClose.targetPrice = BOUNTY_PRICE;
+            vm.prank(BOUNTY_TRADER);
+            uint64 freshCloseId = router.commitOrder(freshClose);
 
-        // Thin margin on queued flip reverts at highPrice.
-        uint256 thinMargin = _exactMinMarginForPrice(BOUNTY_SIZE, BOUNTY_PRICE, 0);
-        OrderV3Types.OrderRequest memory thinFlip =
-            _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, thinMargin, highPrice);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
-                uint8(CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN)
-            )
-        );
-        vm.prank(BOUNTY_TRADER);
-        router.commitOrder(thinFlip);
+            OrderV3Types.OrderRequest memory validFlip = _openRequest(
+                opposingSide, BOUNTY_SIZE, 250e6, opposingSide == CfdTypes.Side.LONG ? lowPrice : highPrice
+            );
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING)
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(validFlip);
 
-        // Properly headromed queued flip commits cleanly.
-        OrderV3Types.OrderRequest memory validFlip = _openRequest(CfdTypes.Side.SHORT, BOUNTY_SIZE, 250e6, highPrice);
-        vm.prank(BOUNTY_TRADER);
-        uint64 flipId = router.commitOrder(validFlip);
-        assertGt(flipId, 0);
+            // After the close executes, the opposing open commits and executes cleanly.
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory closeRes =
+                router.executeOrder(freshCloseId, _mockPythUpdateData(BOUNTY_PRICE));
+            assertEq(uint8(closeRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+            OrderV3Types.OrderRequest memory afterCloseOpen = _openRequest(
+                opposingSide, BOUNTY_SIZE, 250e6, opposingSide == CfdTypes.Side.LONG ? lowPrice : highPrice
+            );
+            vm.prank(BOUNTY_TRADER);
+            uint64 openId = router.commitOrder(afterCloseOpen);
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory openRes = router.executeOrder(openId, _mockPythUpdateData(BOUNTY_PRICE));
+            assertEq(uint8(openRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            assertTrue(vm.revertToStateAndDelete(checkpoint));
+        }
     }
 
 }

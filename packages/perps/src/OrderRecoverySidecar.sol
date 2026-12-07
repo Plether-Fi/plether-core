@@ -4,7 +4,6 @@ pragma solidity 0.8.39;
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
-import {ICfdEngineRiskParamsView} from "@plether/perps/interfaces/ICfdEngineRiskParamsView.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
@@ -85,49 +84,7 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
         }
 
         ICfdOrderPolicyEvaluator evaluator = ICfdOrderPolicyEvaluator(host.policyEvaluator());
-        (uint256 liveSize,,,, CfdTypes.Side liveSide,,) = engine.positions(account);
-        if (liveSize != 0 && liveSide != request.side) {
-            _validateQueuedFlipToleranceBand(
-                evaluator, engine, account, request, executionBountyAssets, lowPrice, highPrice
-            );
-            return;
-        }
         _assessOpenToleranceBand(evaluator, engine, account, request, executionBountyAssets, lowPrice, highPrice);
-    }
-
-    function _validateQueuedFlipToleranceBand(
-        ICfdOrderPolicyEvaluator evaluator,
-        ICfdEngineCore engine,
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 executionBountyAssets,
-        uint256 lowPrice,
-        uint256 highPrice
-    ) private view {
-        uint256 feeBps = ICfdEngineRiskParamsView(address(engine)).executionFeeBps();
-        uint256 lots = request.sizeDelta / CfdTypes.SIZE_QUANTUM;
-        uint256 edgePrice = lowPrice;
-        for (uint256 i; i < 2; ++i) {
-            evaluator.validateOpenCommit(account, request, edgePrice, executionBountyAssets);
-            uint256 edgeNotional = lots * edgePrice;
-            if (edgeNotional > request.bounds.maxExecutionNotionalAssets) {
-                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
-                    OrderV3Types.ConstraintKind.ExecutionNotional,
-                    edgeNotional,
-                    request.bounds.maxExecutionNotionalAssets
-                );
-            }
-            uint256 edgeFee = (edgeNotional * feeBps) / 10_000;
-            if (edgeFee > request.bounds.maxExplicitFeesAssets) {
-                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
-                    OrderV3Types.ConstraintKind.ExplicitFees, edgeFee, request.bounds.maxExplicitFeesAssets
-                );
-            }
-            if (highPrice == lowPrice) {
-                break;
-            }
-            edgePrice = highPrice;
-        }
     }
 
     function _assessOpenToleranceBand(
