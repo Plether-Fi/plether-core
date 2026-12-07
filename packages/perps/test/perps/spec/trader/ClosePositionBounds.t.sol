@@ -434,6 +434,52 @@ contract ClosePositionBoundsTest is BasePerpTest {
         }
     }
 
+    function test_QueuedSecondOpenBehindFullCloseBlockedWhenLivePositionBecomesUnhealthy() public {
+        _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(true);
+        _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(false);
+
+        // Control: when the live position stays healthy, queuing [FullClose, Open1, Open2] remains allowed.
+        uint256 sHealthy = vm.snapshotState();
+        _fundTrader(TRADER, 5000e6);
+        _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+        _commitAsTrader(_closeRequest(keccak256("t5-healthy-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max));
+        _commitAsTrader(_openRequest(keccak256("t5-healthy-open1"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6));
+        uint64 open2Id =
+            _commitAsTrader(_openRequest(keccak256("t5-healthy-open2"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6));
+        assertGt(open2Id, 0, "healthy live position can still queue a second open behind its full close");
+        vm.revertToStateAndDelete(sHealthy);
+    }
+
+    function _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(
+        bool flip
+    ) internal {
+        uint256 s = vm.snapshotState();
+        _fundTrader(TRADER, 5000e6);
+        _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+
+        // Commit [FullClose, Open1] while the live position is healthy.
+        CfdTypes.Side followSide = flip ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
+        _commitAsTrader(
+            _closeRequest(keccak256(abi.encode("t5-2nd-close", flip)), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
+        );
+        _commitAsTrader(_openRequest(keccak256(abi.encode("t5-2nd-open1", flip)), followSide, CLOSE_SIZE, 500e6));
+
+        // Live LONG becomes unhealthy before FullClose executes; a second open cannot bypass the exit-health guard.
+        vm.warp(vm.getBlockTimestamp() + 1);
+        router.updateMarkPrice(_mockPythUpdateData(102_000_000));
+        OrderV3Types.OrderRequest memory open2 =
+            _openRequest(keccak256(abi.encode("t5-2nd-open2", flip)), followSide, CLOSE_SIZE, 500e6);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN)
+            )
+        );
+        vm.prank(TRADER);
+        router.commitOrder(open2);
+        vm.revertToStateAndDelete(s);
+    }
+
     function _assertFullCloseWaiverPreservesFollower(
         bool flip
     ) internal {

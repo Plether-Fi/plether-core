@@ -37,6 +37,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
     struct QueuedPosition {
         bool exists;
         bool liveExists;
+        bool exitedLivePosition;
         CfdTypes.Side side;
         uint256 size;
         uint256 closeableSize;
@@ -76,7 +77,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         (uint256 minimumPrice, uint256 maximumPrice) = OrderValidationLib.executionPriceRange(
             request.side, false, request.sizeDelta, request.targetPrice, request.bounds, domain
         );
-        if (!position.exists && position.liveExists) {
+        if (position.exitedLivePosition) {
             uint8 exitCode =
                 IAdmissionEngineSidecarView(address(engine)).settlementSidecar().queuedExitOpenRevertCode(account);
             if (exitCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
@@ -246,6 +247,9 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
                 if (pending.side == liveSide) {
                     position.closeableSize =
                         position.closeableSize > pending.sizeDelta ? position.closeableSize - pending.sizeDelta : 0;
+                }
+                if (position.liveExists && !position.exists) {
+                    position.exitedLivePosition = true;
                 }
             }
             return position;
