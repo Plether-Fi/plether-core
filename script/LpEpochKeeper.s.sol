@@ -119,7 +119,8 @@ contract LpEpochKeeper is Script {
         // Each order may require a separate historical parse. The Router refunds unused funding.
         uint256 fee = router.pletherOracle().getOrderExecutionFee(orderData) * count;
         uint64 last = uint64(uint256(head) + count - 1);
-        uint256 gasLimit = vm.envOr("ORDER_PASS_GAS_LIMIT", count * ORDER_PASS_GAS_PER_ORDER);
+        string memory gasLimitEnv = vm.envOr("ORDER_PASS_GAS_LIMIT", string(""));
+        uint256 gasLimit = bytes(gasLimitEnv).length == 0 ? count * ORDER_PASS_GAS_PER_ORDER : vm.parseUint(gasLimitEnv);
         vm.broadcast(vm.envUint("KEEPER_PRIVATE_KEY"));
         OrderV3Types.BatchResult memory result = router.executeOrderBatch{value: fee, gas: gasLimit}(last, orderData);
         console.log("Order pass terminal count:", result.terminalCount);

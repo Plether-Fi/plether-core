@@ -407,9 +407,13 @@ contract LpEpochKeeperTest is Test {
 
         // When PYTH_UPDATE_DATA_CMD is configured, the order pass executes even on a flat cached-mark pool.
         vm.setEnv("PYTH_UPDATE_DATA_CMD", "echo 0x");
+        vm.setEnv("ORDER_PASS_GAS_LIMIT", "9000000");
         vm.deal(operator, 4 * orderFee);
         keeper.processOrders();
         assertEq(router.batchEnd(), 23, "refresh command allows order pass on cached-mark pool");
+        assertLe(router.batchGas(), 9_000_000 + 2300, "explicit gas override caps order pass budget");
+        assertGt(router.batchGas(), 8_500_000, "explicit gas override forwards requested budget");
+        vm.setEnv("ORDER_PASS_GAS_LIMIT", "");
         vm.setEnv("PYTH_UPDATE_DATA_CMD", "");
 
         vm.setEnv("ORDER_PYTH_UPDATE_DATA", "0x");

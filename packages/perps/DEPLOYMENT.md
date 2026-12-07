@@ -627,7 +627,7 @@ the queued orders. Set `PYTH_UPDATE_DATA_CMD` to a command that fetches a fresh 
 the order pass completes (recommended, because any order fill advances the Engine mark and causes a pre-pass
 `PYTH_UPDATE_DATA` payload to revert with `PriceOutOfOrder`), or set `PYTH_UPDATE_DATA` directly when running a
 settlement-only pass. Supply one of them even when the Pool is flat if the order pass may open a position. The order
-pass uses a fixed gas limit (`ORDER_PASS_GAS_LIMIT`, default `18_000_000`, `4.5M` per order across up to 4 orders)
+pass uses a fixed gas limit (`ORDER_PASS_GAS_LIMIT`, default `4.5M` per order, up to `18_000_000` for 4 orders)
 so the Router's `> 2M` per-item gas reserve is satisfied during broadcast. The atomic route can use an empty array
 only when accepted-basket or frozen replay policy permits it. Then run:
 
