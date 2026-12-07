@@ -37,6 +37,17 @@ interface ICfdOrderPolicyEvaluator {
         uint256 executionPrice
     ) external view returns (OrderV3Types.ExecutionAssessment memory assessment);
 
+    /// @notice Assesses a committed opening order under a hypothetical pending-queue open-interest shift.
+    /// @dev Used by commit-time tolerance-band validation so earlier pending same-side opens and opposing closes
+    ///      cannot make an admitted open fail VPI, solvency, margin, or financial-bound checks only if they fill.
+    function assessCommittedOpenWithOiShift(
+        address engine,
+        uint64 orderId,
+        uint256 executionPrice,
+        uint256 extraSameOi,
+        uint256 reducedOppOi
+    ) external view returns (OrderV3Types.ExecutionAssessment memory assessment);
+
     /// @notice A planner returned `OK` without producing a valid delta.
     error CfdOrderPolicyEvaluator__InvalidPlannerResult();
 

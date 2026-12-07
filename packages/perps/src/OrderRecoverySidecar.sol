@@ -11,6 +11,7 @@ import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolic
 import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderLifecycleBook} from "@plether/perps/interfaces/IOrderLifecycleBook.sol";
+import {IOrderRouterAccounting} from "@plether/perps/interfaces/IOrderRouterAccounting.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 import {IOrderRouterExecutionHost} from "@plether/perps/interfaces/IOrderRouterExecutionHost.sol";
 
@@ -101,11 +102,7 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
         uint256 lowPrice,
         uint256 highPrice
     ) private view {
-        OrderV3Types.ExecutionAssessment memory lowAssessment =
-            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
-        OrderV3Types.ExecutionAssessment memory highAssessment = highPrice == lowPrice
-            ? lowAssessment
-            : evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        _assessBandAtOiShift(evaluator, book, engineAddress, orderId, lowPrice, highPrice, 0, 0);
         // `registerPending` has already added this order's lots to `unexpiredOpenLots()`.
         uint8 pendingSkewCode = book.pendingOpenSkewRevertCode(side, 0, highPrice);
         if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
@@ -113,6 +110,47 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
                 CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated, pendingSkewCode, false
             );
         }
+
+        (uint256 extraSameOi, uint256 reducedOppOi) = _pendingWorstCaseOiShift(book, orderId, side);
+        if (extraSameOi != 0 || reducedOppOi != 0) {
+            _assessBandAtOiShift(
+                evaluator, book, engineAddress, orderId, lowPrice, highPrice, extraSameOi, reducedOppOi
+            );
+        }
+    }
+
+    function _pendingWorstCaseOiShift(
+        IOrderLifecycleBook book,
+        uint64 orderId,
+        CfdTypes.Side side
+    ) private view returns (uint256 extraSameOi, uint256 reducedOppOi) {
+        (IOrderRouterAccounting.PendingOrderView memory viewOrder,) =
+            IOrderRouterAccounting(address(this)).getPendingOrderView(orderId);
+        uint256 orderLots = viewOrder.sizeDelta / CfdTypes.SIZE_QUANTUM;
+        (uint256 openLong, uint256 openShort) = book.unexpiredOpenLots();
+        (uint256 closeLong, uint256 closeShort) = book.unexpiredCloseLots();
+        uint256 sameOpenLots = side == CfdTypes.Side.LONG ? openLong : openShort;
+        uint256 extraSameLots = sameOpenLots > orderLots ? sameOpenLots - orderLots : 0;
+        uint256 reducedOppLots = side == CfdTypes.Side.LONG ? closeShort : closeLong;
+        extraSameOi = extraSameLots * CfdTypes.SIZE_QUANTUM;
+        reducedOppOi = reducedOppLots * CfdTypes.SIZE_QUANTUM;
+    }
+
+    function _assessBandAtOiShift(
+        ICfdOrderPolicyEvaluator evaluator,
+        IOrderLifecycleBook book,
+        address engineAddress,
+        uint64 orderId,
+        uint256 lowPrice,
+        uint256 highPrice,
+        uint256 extraSameOi,
+        uint256 reducedOppOi
+    ) private view {
+        OrderV3Types.ExecutionAssessment memory lowAssessment =
+            _assessBandPoint(evaluator, engineAddress, orderId, lowPrice, extraSameOi, reducedOppOi);
+        OrderV3Types.ExecutionAssessment memory highAssessment = highPrice == lowPrice
+            ? lowAssessment
+            : _assessBandPoint(evaluator, engineAddress, orderId, highPrice, extraSameOi, reducedOppOi);
         if (highPrice == lowPrice || highAssessment.vpiAssets >= 0) {
             return;
         }
@@ -126,10 +164,24 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
         } else if (peakPrice >= highPrice) {
             peakAssessment = highAssessment;
         } else {
-            peakAssessment = evaluator.assessCommittedOrder(engineAddress, orderId, address(0), peakPrice);
+            peakAssessment = _assessBandPoint(evaluator, engineAddress, orderId, peakPrice, extraSameOi, reducedOppOi);
         }
 
         _enforceConcaveVpiRoundingSlack(book.pendingIntent(orderId), peakAssessment);
+    }
+
+    function _assessBandPoint(
+        ICfdOrderPolicyEvaluator evaluator,
+        address engineAddress,
+        uint64 orderId,
+        uint256 price,
+        uint256 extraSameOi,
+        uint256 reducedOppOi
+    ) private view returns (OrderV3Types.ExecutionAssessment memory) {
+        if (extraSameOi == 0 && reducedOppOi == 0) {
+            return evaluator.assessCommittedOrder(engineAddress, orderId, address(0), price);
+        }
+        return evaluator.assessCommittedOpenWithOiShift(engineAddress, orderId, price, extraSameOi, reducedOppOi);
     }
 
     function _enforceConcaveVpiRoundingSlack(

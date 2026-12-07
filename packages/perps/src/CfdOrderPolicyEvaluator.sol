@@ -94,19 +94,63 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
         }
     }
 
+    struct CommittedAssessmentRequest {
+        address engineAddress;
+        uint64 orderId;
+        address executor;
+        uint256 executionPrice;
+        uint256 extraSameOi;
+        uint256 reducedOppOi;
+    }
+
     function assessCommittedOrder(
         address engineAddress,
         uint64 orderId,
         address executor,
         uint256 executionPrice
     ) external view returns (OrderV3Types.ExecutionAssessment memory assessment) {
-        ICfdOrderPolicyEngineView engine = ICfdOrderPolicyEngineView(engineAddress);
+        return _assessCommittedOrder(
+            CommittedAssessmentRequest({
+                engineAddress: engineAddress,
+                orderId: orderId,
+                executor: executor,
+                executionPrice: executionPrice,
+                extraSameOi: 0,
+                reducedOppOi: 0
+            })
+        );
+    }
+
+    /// @inheritdoc ICfdOrderPolicyEvaluator
+    function assessCommittedOpenWithOiShift(
+        address engineAddress,
+        uint64 orderId,
+        uint256 executionPrice,
+        uint256 extraSameOi,
+        uint256 reducedOppOi
+    ) external view returns (OrderV3Types.ExecutionAssessment memory assessment) {
+        return _assessCommittedOrder(
+            CommittedAssessmentRequest({
+                engineAddress: engineAddress,
+                orderId: orderId,
+                executor: address(0),
+                executionPrice: executionPrice,
+                extraSameOi: extraSameOi,
+                reducedOppOi: reducedOppOi
+            })
+        );
+    }
+
+    function _assessCommittedOrder(
+        CommittedAssessmentRequest memory req
+    ) private view returns (OrderV3Types.ExecutionAssessment memory assessment) {
+        ICfdOrderPolicyEngineView engine = ICfdOrderPolicyEngineView(req.engineAddress);
         address router = engine.orderRouter();
         IOrderLifecycleBook book = ICommittedPolicyRouter(router).lifecycleBook();
-        OrderV3Types.PendingIntent memory pending = _pending(book, orderId);
-        book.validateBountyFunding(orderId);
+        OrderV3Types.PendingIntent memory pending = _pending(book, req.orderId);
+        book.validateBountyFunding(req.orderId);
         (IOrderRouterAccounting.PendingOrderView memory viewOrder,) =
-            IOrderRouterAccounting(router).getPendingOrderView(orderId);
+            IOrderRouterAccounting(router).getPendingOrderView(req.orderId);
         CfdTypes.Order memory order = CfdTypes.Order({
             account: pending.account,
             sizeDelta: viewOrder.sizeDelta,
@@ -114,14 +158,14 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
             targetPrice: viewOrder.targetPrice,
             commitTime: viewOrder.commitTime,
             commitBlock: viewOrder.commitBlock,
-            orderId: orderId,
+            orderId: req.orderId,
             side: viewOrder.side,
             isClose: viewOrder.isClose
         });
         AssessmentContext memory context = AssessmentContext(
-            engineAddress,
-            executor,
-            executionPrice,
+            req.engineAddress,
+            req.executor,
+            req.executionPrice,
             IHousePool(engine.pool()).totalAssets(),
             pending.executionBountyAssets,
             order.isClose && IOrderRouterAccounting(router).pendingOrderCounts(order.account) == 1,
@@ -130,6 +174,9 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
         ICfdEnginePlanner planner = ICfdEnginePlanner(engine.planner());
         CfdEnginePlanTypes.RawSnapshot memory snapshot =
             _buildRawSnapshot(engine, order.account, context.poolDepthAssets, context.poolDepthAssets);
+        if (!order.isClose && (req.extraSameOi != 0 || req.reducedOppOi != 0)) {
+            _applyPendingOiShift(snapshot, order.side, req.executionPrice, req.extraSameOi, req.reducedOppOi);
+        }
         // Execution assesses before releasing this order's reservation. Project that release for planner parity.
         uint256 release = viewOrder.committedMarginAssets;
         snapshot.lockedBuckets.committedOrderMarginAssets -= release;
@@ -150,6 +197,29 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
             _enforceCommittedSkewCap(
                 book.openCommitMaxSkewAssets(order.orderId), order, snapshot, context.currentOraclePrice
             );
+        }
+    }
+
+    /// @dev Projects earlier pending same-side opens and opposing closes into the commit-band assessment snapshot.
+    function _applyPendingOiShift(
+        CfdEnginePlanTypes.RawSnapshot memory snapshot,
+        CfdTypes.Side side,
+        uint256 executionPrice,
+        uint256 extraSameOi,
+        uint256 reducedOppOi
+    ) private pure {
+        uint256 price = executionPrice > snapshot.capPrice ? snapshot.capPrice : executionPrice;
+        uint256 extraLots = extraSameOi / CfdTypes.SIZE_QUANTUM;
+        if (side == CfdTypes.Side.LONG) {
+            snapshot.longSide.openInterest += extraSameOi;
+            snapshot.longSide.maxProfitAssets += extraLots * (snapshot.capPrice - price);
+            snapshot.shortSide.openInterest =
+                snapshot.shortSide.openInterest > reducedOppOi ? snapshot.shortSide.openInterest - reducedOppOi : 0;
+        } else {
+            snapshot.shortSide.openInterest += extraSameOi;
+            snapshot.shortSide.maxProfitAssets += extraLots * price;
+            snapshot.longSide.openInterest =
+                snapshot.longSide.openInterest > reducedOppOi ? snapshot.longSide.openInterest - reducedOppOi : 0;
         }
     }
 
