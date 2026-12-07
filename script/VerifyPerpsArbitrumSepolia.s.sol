@@ -24,6 +24,7 @@ import {OrderRouterLiquidationBatchSidecar} from "@plether/perps/OrderRouterLiqu
 import {PerpsPublicLens} from "@plether/perps/PerpsPublicLens.sol";
 import {PletherOracle} from "@plether/perps/PletherOracle.sol";
 import {PositionProtectionBook} from "@plether/perps/PositionProtectionBook.sol";
+import {RevenueStreamer} from "@plether/perps/RevenueStreamer.sol";
 import {SettlementMonitorLens} from "@plether/perps/SettlementMonitorLens.sol";
 import {SettlementMonitorLensSidecar} from "@plether/perps/SettlementMonitorLensSidecar.sol";
 import {TerminalNavBookV2} from "@plether/perps/TerminalNavBookV2.sol";
@@ -85,6 +86,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         SettlementMonitorLens monitor;
         SettlementMonitorLensSidecar monitorSidecar;
         EmergencyPauseCoordinator emergencyCoordinator;
+        RevenueStreamer revenueStreamer;
     }
 
     function run() external {
@@ -169,6 +171,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         deployed.monitor = SettlementMonitorLens(vm.envAddress("PERPS_SETTLEMENT_MONITOR_LENS"));
         deployed.monitorSidecar = SettlementMonitorLensSidecar(vm.envAddress("PERPS_SETTLEMENT_MONITOR_SIDECAR"));
         deployed.emergencyCoordinator = EmergencyPauseCoordinator(vm.envAddress("PERPS_EMERGENCY_COORDINATOR"));
+        deployed.revenueStreamer = RevenueStreamer(vm.envAddress("PERPS_REVENUE_STREAMER"));
     }
 
     function _verifyCode(
@@ -209,6 +212,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         _requireCode(address(deployed.monitor), "Settlement monitor has no code");
         _requireCode(address(deployed.monitorSidecar), "Settlement monitor sidecar has no code");
         _requireCode(address(deployed.emergencyCoordinator), "Emergency coordinator has no code");
+        _requireCode(address(deployed.revenueStreamer), "Revenue streamer has no code");
         _requireCode(RELEASE_PYTH, "Release Pyth has no code");
     }
 
@@ -371,6 +375,18 @@ contract VerifyPerpsArbitrumSepolia is Script {
         );
         require(deployed.housePool.pauser() == address(deployed.emergencyCoordinator), "HousePool pauser mismatch");
         require(deployed.routerAdmin.pauser() == address(deployed.emergencyCoordinator), "Router pauser mismatch");
+        require(
+            address(deployed.revenueStreamer.HOUSE_POOL()) == address(deployed.housePool),
+            "Revenue streamer pool mismatch"
+        );
+        require(
+            address(deployed.revenueStreamer.SETTLEMENT_TOKEN()) == deployed.settlementToken,
+            "Revenue streamer settlement token mismatch"
+        );
+        require(
+            deployed.housePool.revenueDistributor() == address(deployed.revenueStreamer),
+            "HousePool revenue distributor mismatch"
+        );
     }
 
     function _verifyVault(
@@ -480,6 +496,8 @@ contract VerifyPerpsArbitrumSepolia is Script {
         require(deployed.housePool.owner() == deployed.owner, "HousePool owner mismatch");
         require(deployed.routerAdmin.owner() == deployed.owner, "Router admin owner mismatch");
         require(deployed.emergencyCoordinator.owner() == deployed.owner, "Emergency owner mismatch");
+        address expectedRevenueStreamerOwner = vm.envOr("PERPS_REVENUE_STREAMER_OWNER", deployed.owner);
+        require(deployed.revenueStreamer.owner() == expectedRevenueStreamerOwner, "Revenue streamer owner mismatch");
         require(deployed.engineAdmin.riskConfigActivationTime() == 0, "Outstanding Engine risk proposal");
         require(deployed.engineAdmin.calendarConfigActivationTime() == 0, "Outstanding Engine calendar proposal");
         require(deployed.engineAdmin.freshnessConfigActivationTime() == 0, "Outstanding Engine freshness proposal");

@@ -59,6 +59,7 @@ contract VerifyPerpsArbitrumSepoliaTest is Test {
         _setAddress("PERPS_SETTLEMENT_MONITOR_LENS", address(deployed.settlementMonitorLens));
         _setAddress("PERPS_SETTLEMENT_MONITOR_SIDECAR", address(deployed.settlementMonitorLensSidecar));
         _setAddress("PERPS_EMERGENCY_COORDINATOR", address(deployed.emergencyPauseCoordinator));
+        _setAddress("PERPS_REVENUE_STREAMER", address(deployed.revenueStreamer));
         vm.setEnv("VERIFY_PHASE", "deployed");
 
         VerifyPerpsArbitrumSepolia verifier = new VerifyPerpsArbitrumSepolia();
@@ -128,6 +129,19 @@ contract VerifyPerpsArbitrumSepoliaTest is Test {
         vm.expectRevert(bytes("Close preview must not be the router evaluator"));
         verifier.run();
         _setAddress("PERPS_CLOSE_PREVIEW", address(deployed.closePreview));
+
+        vm.mockCall(
+            address(deployed.housePool), abi.encodeWithSignature("revenueDistributor()"), abi.encode(address(0xBAD))
+        );
+        vm.expectRevert(bytes("HousePool revenue distributor mismatch"));
+        verifier.run();
+        vm.clearMockedCalls();
+        vm.mockCall(
+            address(deployed.revenueStreamer), abi.encodeWithSignature("HOUSE_POOL()"), abi.encode(address(0xBAD))
+        );
+        vm.expectRevert(bytes("Revenue streamer pool mismatch"));
+        verifier.run();
+        vm.clearMockedCalls();
 
         _setAddress("SENIOR_SEED_RECEIVER", address(0x5151));
         _setAddress("JUNIOR_SEED_RECEIVER", address(0x7171));
@@ -229,6 +243,7 @@ contract VerifyPerpsArbitrumSepoliaTest is Test {
         assertLe(address(d.settlementMonitorLensSidecar).code.length, 24_576);
         assertLe(address(d.engine.planningReader()).code.length, 24_576);
         assertLe(address(d.emergencyPauseCoordinator).code.length, 24_576);
+        assertLe(address(d.revenueStreamer).code.length, 24_576);
         // These constructors embed other deployable contracts and are the limiting initcode paths.
         assertLe(
             type(ArbitrumSepoliaReleaseRouter).creationCode.length + 8 * 32,

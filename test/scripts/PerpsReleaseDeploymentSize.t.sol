@@ -269,6 +269,12 @@ contract PerpsReleaseDeploymentSizeTest is Test {
             address(d.emergencyPauseCoordinator),
             abi.encode(d.routerAdmin, address(d.housePool), owner)
         );
+        _measure(
+            "revenueStreamer",
+            "RevenueStreamer.sol:RevenueStreamer",
+            address(d.revenueStreamer),
+            abi.encode(address(d.housePool), owner)
+        );
         assertFalse(d.housePool.isTradingActive(), "local size fixture must remain inactive");
         assertEq(measuredCount, creationCount, "every actual CREATE, including embedded contracts, must be measured");
     }
