@@ -6,6 +6,7 @@ import {CfdClosePreview} from "@plether/perps/CfdClosePreview.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
+import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 
 /// @notice Regression suite verifying that close orders cannot pin post-position equity or leverage bounds
@@ -196,6 +197,202 @@ contract ClosePositionBoundsTest is BasePerpTest {
         uint64 id = router.commitOrder(passingIncrease);
         OrderV3Types.ExecutionResult memory res = router.executeOrder(id, _mockPythUpdateData(PRICE));
         assertEq(uint8(res.status), uint8(OrderV3Types.LifecycleStatus.Executed), "bounded increase executes");
+    }
+
+    function _openRequest(
+        bytes32 clientOrderId,
+        CfdTypes.Side side,
+        uint256 sizeDelta,
+        uint256 marginDelta
+    ) internal view returns (OrderV3Types.OrderRequest memory request) {
+        request = _closeRequest(clientOrderId, side, sizeDelta, 0, type(uint32).max);
+        request.isClose = false;
+        request.marginDelta = marginDelta;
+        request.targetPrice = side == CfdTypes.Side.LONG ? 1 : engine.CAP_PRICE();
+        request.bounds.maxExecutionBountyAssets = type(uint256).max;
+    }
+
+    function test_SameSideIncreaseRejectedBehindPendingPartialClose() public {
+        _assertSameSidePartialCloseRules(CfdTypes.Side.LONG);
+        _assertSameSidePartialCloseRules(CfdTypes.Side.SHORT);
+    }
+
+    function _commitAsTrader(
+        OrderV3Types.OrderRequest memory request
+    ) internal returns (uint64) {
+        vm.prank(TRADER);
+        return router.commitOrder(request);
+    }
+
+    function _expectCommitRevertAsTrader(
+        OrderV3Types.OrderRequest memory request,
+        bytes4 selector
+    ) internal {
+        vm.expectRevert(selector);
+        vm.prank(TRADER);
+        router.commitOrder(request);
+    }
+
+    function _assertSameSidePartialCloseRules(
+        CfdTypes.Side side
+    ) internal {
+        uint256 snap = vm.snapshotState();
+        CfdTypes.Side opposite = side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
+        _setUpPosition(side);
+
+        // 1 & 2. Direct [partial close, same-side increase] and split-close bypass both revert at commit;
+        //        opposing flip after full queued reduction remains allowed.
+        {
+            uint256 s1 = vm.snapshotState();
+            _commitAsTrader(
+                _closeRequest(keccak256(abi.encode("pc-direct", side)), side, CLOSE_SIZE, 0, type(uint32).max)
+            );
+            _expectCommitRevertAsTrader(
+                _openRequest(keccak256(abi.encode("inc-direct", side)), side, CLOSE_SIZE, 500e6),
+                IOrderRouterErrors.OrderRouter__SameSideOpenWithPendingPartialClose.selector
+            );
+
+            _commitAsTrader(
+                _closeRequest(keccak256(abi.encode("pc-rest", side)), side, SIZE - CLOSE_SIZE, 0, type(uint32).max)
+            );
+            _expectCommitRevertAsTrader(
+                _openRequest(keccak256(abi.encode("reopen-after-split", side)), side, CLOSE_SIZE, 500e6),
+                IOrderRouterErrors.OrderRouter__SameSideOpenWithPendingPartialClose.selector
+            );
+
+            _commitAsTrader(_openRequest(keccak256(abi.encode("flip-after-split", side)), opposite, CLOSE_SIZE, 500e6));
+            vm.revertToStateAndDelete(s1);
+        }
+
+        // 3. Full close followed by same-side reopen (no partial close) remains allowed.
+        {
+            uint256 s2 = vm.snapshotState();
+            uint64 fullCloseId = _commitAsTrader(
+                _closeRequest(keccak256(abi.encode("full-close", side)), side, SIZE, 0, type(uint32).max)
+            );
+            uint64 reopenId = _commitAsTrader(
+                _openRequest(keccak256(abi.encode("reopen-after-full", side)), side, CLOSE_SIZE, 500e6)
+            );
+            assertEq(
+                uint8(router.executeOrder(fullCloseId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "full close executes"
+            );
+            assertEq(
+                uint8(router.executeOrder(reopenId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "same-side reopen after full close executes"
+            );
+            vm.revertToStateAndDelete(s2);
+        }
+
+        // 4. Reverse order [increase, partial close] remains allowed.
+        {
+            uint256 s3 = vm.snapshotState();
+            uint64 incId =
+                _commitAsTrader(_openRequest(keccak256(abi.encode("inc-first", side)), side, CLOSE_SIZE, 500e6));
+            uint64 pcId = _commitAsTrader(
+                _closeRequest(keccak256(abi.encode("pc-second", side)), side, CLOSE_SIZE, 0, type(uint32).max)
+            );
+            assertEq(
+                uint8(router.executeOrder(incId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "increase executes first"
+            );
+            assertEq(
+                uint8(router.executeOrder(pcId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "partial close executes second"
+            );
+            vm.revertToStateAndDelete(s3);
+        }
+
+        // 5. Expired partial close does not block a fresh same-side increase.
+        {
+            uint256 s4 = vm.snapshotState();
+            uint64 expiredId = _commitAsTrader(
+                _closeRequest(keccak256(abi.encode("pc-expired", side)), side, CLOSE_SIZE, 0, type(uint32).max)
+            );
+            vm.warp(vm.getBlockTimestamp() + router.maxExecutionWindowSeconds() + 1);
+            uint64 freshIncId =
+                _commitAsTrader(_openRequest(keccak256(abi.encode("inc-after-exp", side)), side, CLOSE_SIZE, 500e6));
+            assertEq(
+                uint8(router.executeOrder(expiredId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Failed),
+                "expired partial close fails"
+            );
+            assertEq(
+                uint8(router.executeOrder(freshIncId, _mockPythUpdateData(PRICE)).status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "increase executes after expired partial close"
+            );
+            vm.revertToStateAndDelete(s4);
+        }
+
+        vm.revertToStateAndDelete(snap);
+    }
+
+    function test_CarryDrainedIncreaseFillsIdenticallyWithOrWithoutPostCommitDepositFor() public {
+        uint256 favourablePrice = 0.9e8;
+        uint64 incId = _prepareCarryDrainedIncrease(favourablePrice);
+
+        // Advance time so fresh carry accrues between commit and execution.
+        vm.warp(vm.getBlockTimestamp() + 10);
+        uint256 snap = vm.snapshotState();
+
+        // Branch A: no depositFor after commit — carry is funded from the order's own margin and the increase fills.
+        OrderV3Types.ExecutionResult memory plain = router.executeOrder(incId, _mockPythUpdateData(favourablePrice));
+        assertEq(
+            uint8(plain.status),
+            uint8(OrderV3Types.LifecycleStatus.Executed),
+            "carry-drained increase must fill without post-commit deposit"
+        );
+        (uint256 plainSize,,,,,,) = engine.positions(TRADER);
+        uint256 plainPoolAssets = pool.totalAssets();
+        assertEq(plainSize, CLOSE_SIZE + SIZE);
+        vm.revertToStateAndDelete(snap);
+
+        // Branch B: stranger calls depositFor(TRADER, 1e6) after commit — increase fills with identical LP assets.
+        address stranger = address(0x5157);
+        settlementToken.mint(stranger, 1e6);
+        vm.startPrank(stranger);
+        settlementToken.approve(address(clearinghouse), 1e6);
+        clearinghouse.depositFor(TRADER, 1e6);
+        vm.stopPrank();
+        OrderV3Types.ExecutionResult memory funded = router.executeOrder(incId, _mockPythUpdateData(favourablePrice));
+        assertEq(uint8(funded.status), uint8(OrderV3Types.LifecycleStatus.Executed), "funded branch also fills");
+        (uint256 fundedSize,,,,,,) = engine.positions(TRADER);
+        assertEq(fundedSize, plainSize, "position size matches across both branches");
+        assertEq(pool.totalAssets(), plainPoolAssets, "LP pool totalAssets must not diverge on depositFor");
+    }
+
+    function _prepareCarryDrainedIncrease(
+        uint256 favourablePrice
+    ) internal returns (uint64 incId) {
+        // Open a small anchor position and warp until accrued carry exhausts its ordinary pledge.
+        _fundTrader(TRADER, 350e6);
+        _open(TRADER, CfdTypes.Side.LONG, CLOSE_SIZE, 300e6, PRICE);
+        vm.warp(vm.getBlockTimestamp() + 400 days);
+        router.updateMarkPrice(_mockPythUpdateData(favourablePrice));
+
+        IMarginClearinghouse.PnlIsolationBuckets memory before = clearinghouse.getPnlIsolationBuckets(TRADER);
+        (uint256 maxProfit, uint256 startIndex,) = engine.positionCarryState(TRADER);
+        uint256 pendingCarry = maxProfit * (engine.currentCarryIndex() - startIndex) / 1e18;
+        assertGt(pendingCarry, before.pnlPledgeAssets, "carry must exceed ordinary pledge");
+        uint256 needed =
+            1000e6 + router.maxOpenOrderExecutionBountyAssets() + (pendingCarry - before.pnlPledgeAssets) + 1e6;
+        if (needed > before.freeSettlementAssets) {
+            _fundTrader(TRADER, needed - before.freeSettlementAssets);
+        }
+
+        incId = _commitAsTrader(_openRequest(keccak256("carry-inc"), CfdTypes.Side.LONG, SIZE, 1000e6));
+        uint256 remainingFree = clearinghouse.getPnlIsolationBuckets(TRADER).freeSettlementAssets;
+        vm.prank(TRADER);
+        engine.addMargin(TRADER, remainingFree);
+
+        IMarginClearinghouse.PnlIsolationBuckets memory afterCommit = clearinghouse.getPnlIsolationBuckets(TRADER);
+        assertEq(afterCommit.pnlPledgeAssets, afterCommit.protectedPledgeAssets, "ordinary pledge is zero");
+        assertEq(afterCommit.freeSettlementAssets, 0, "free cash outside order margin is zero");
     }
 
 }

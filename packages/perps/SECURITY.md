@@ -1028,7 +1028,10 @@ expiry or terminal cleanup.
 A margin top-up made while the account has pending orders becomes protected active pledge. It contributes to the
 live position's price equity and liquidation buffer. Open and increase orders exclude this part of the pledge when
 checking initial margin and caller-pinned equity or leverage bounds; fresh close orders reject caller-pinned
-post-position equity and leverage bounds at commit so post-commit top-ups cannot toggle queued partial closes.
+post-position equity and leverage bounds at commit so post-commit top-ups cannot toggle queued partial closes, and
+admission rejects queuing a same-side open or increase behind an active pending partial close
+(`OrderRouter__SameSideOpenWithPendingPartialClose`) so post-commit top-ups cannot drain eligible ordinary pledge via a
+partial close to cancel a queued increase.
 
 A close can move unused protected pledge into the released top-up balance. Released top-ups stay locked while the
 account has pending orders, including after a full close with a queued follower. Closes and liquidations can collect
@@ -1081,7 +1084,10 @@ The perps system uses LP-capital carry instead of a side-to-side rate mechanism.
   account debt; projected flat-rate carry remains due at the next Engine or explicit checkpoint. An atomic Router
   settlement may separately advance carry while synchronizing the oracle mark
 - destination: realized carry becomes LP trading revenue
-- collection priority: ordinary activity collects from eligible active pledge and then free settlement. Close and
+- collection priority: ordinary activity collects from eligible active pledge and then free settlement. On an open or
+  increase, any pending carry beyond eligible active pledge and unrelated free settlement is funded out of the order's
+  own released margin (`openMarginAfterCarry`), locking that much less pledge so a post-commit deposit cannot flip a
+  carry-drained increase from `MARGIN_DRAINED_BY_FEES` into a fill. Close and
   liquidation settlement collect from the full active pledge, then free settlement, then previously released top-ups.
 - projection: planners and account views share `projectCarryLoss` for post-carry buckets. Its output must not alias
   raw custody. Ledger diagnostics retain raw values. The planner updates side margin, the position carry checkpoint,

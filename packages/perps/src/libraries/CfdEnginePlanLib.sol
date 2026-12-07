@@ -340,14 +340,22 @@ library CfdEnginePlanLib {
             return _numericOpenFailure(delta);
         }
         delta.pendingCarryAssets = _pendingCarryAssets(effectiveSnap);
+        delta.marginDeltaAssets = order.marginDelta;
 
-        if (
-            effectiveSnap.position.size > 0
-                && _applyPendingCarryRealizationToSnapshot(effectiveSnap, delta.pendingCarryAssets, false)
+        if (effectiveSnap.position.size > 0) {
+            uint256 freeBeforeCarryAssets = effectiveSnap.accountBuckets.freeSettlementAssets;
+            if (
+                _applyPendingCarryRealizationToSnapshot(effectiveSnap, delta.pendingCarryAssets, false)
                     != delta.pendingCarryAssets
-        ) {
-            delta.revertCode = CfdEnginePlanTypes.OpenRevertCode.MARGIN_DRAINED_BY_FEES;
-            return delta;
+            ) {
+                delta.revertCode = CfdEnginePlanTypes.OpenRevertCode.MARGIN_DRAINED_BY_FEES;
+                return delta;
+            }
+            // Carry that ordinary pledge and free cash outside this order could not pay came out of the order's own
+            // released margin. Lock that much less pledge so execution never depends on a later deposit.
+            delta.marginDeltaAssets = openMarginAfterCarry(
+                freeBeforeCarryAssets, effectiveSnap.accountBuckets.freeSettlementAssets, order.marginDelta
+            );
         }
 
         if (effectiveSnap.position.size > 0 && effectiveSnap.position.side != order.side) {
@@ -369,7 +377,6 @@ library CfdEnginePlanLib {
         delta.sideTotalMarginBefore = selected.totalMargin;
 
         delta.tradeCostAssets = openState.tradeCostAssets;
-        delta.marginDeltaAssets = order.marginDelta;
         delta.poolRebatePayoutAssets = openState.tradeCostAssets < 0 ? uint256(-openState.tradeCostAssets) : 0;
 
         if (
@@ -638,6 +645,26 @@ library CfdEnginePlanLib {
         if (delta.liquidationReserveBeforeAssets > delta.liquidationReserveAfterAssets) {
             delta.positionMarginAfterOpen += delta.liquidationReserveBeforeAssets - delta.liquidationReserveAfterAssets;
         }
+    }
+
+    /// @notice Order margin an open or increase locks after its pending carry is collected.
+    /// @dev Carry takes eligible pledge, then free settlement, which includes the order's own released margin. Carry
+    ///      beyond the pledge and the other free settlement came out of that margin, so that much less is locked.
+    ///      Maximum-open quotes must use the same budget; the engine applies it to live custody at execution.
+    /// @param freeBeforeCarryAssets Free settlement before carry collection, including the order margin.
+    /// @param freeAfterCarryAssets Free settlement after carry collection.
+    /// @param marginDeltaAssets Margin supplied by the order.
+    function openMarginAfterCarry(
+        uint256 freeBeforeCarryAssets,
+        uint256 freeAfterCarryAssets,
+        uint256 marginDeltaAssets
+    ) internal pure returns (uint256) {
+        uint256 carryFromFreeAssets = freeBeforeCarryAssets - freeAfterCarryAssets;
+        uint256 otherFreeAssets =
+            freeBeforeCarryAssets > marginDeltaAssets ? freeBeforeCarryAssets - marginDeltaAssets : 0;
+        return carryFromFreeAssets > otherFreeAssets
+            ? marginDeltaAssets - (carryFromFreeAssets - otherFreeAssets)
+            : marginDeltaAssets;
     }
 
     /// @notice Projects the same size-independent carry collection used by open planning, in place.

@@ -32,6 +32,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         CfdTypes.Side side;
         uint256 size;
         uint256 closeableSize;
+        uint8 partialCloseSideMask;
     }
 
     constructor(
@@ -56,6 +57,9 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         OrderValidationLib.ExecutionDomain memory domain = _domain(bountyAssets);
         _validateRequest(request, domain);
         QueuedPosition memory position = _queuedPosition(account);
+        if (position.partialCloseSideMask & (uint8(1) << uint8(request.side)) != 0) {
+            revert OrderRouter__SameSideOpenWithPendingPartialClose();
+        }
         if (position.exists && position.side != request.side) {
             revert OrderRouter__PredictableOpenInvalid(uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING));
         }
@@ -152,6 +156,8 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         bytes32 currentConfigHash = book.currentExecutionConfigHash();
         OrderValidationLib.ExecutionDomain memory domain = _domain(0);
         CfdTypes.RiskParams memory riskParams = ICfdEngineRiskParamsView(address(engine)).riskParams();
+        uint256 maxLongSize = position.exists && liveSide == CfdTypes.Side.LONG ? position.size : 0;
+        uint256 maxShortSize = position.exists && liveSide == CfdTypes.Side.SHORT ? position.size : 0;
         for (; orderId != 0;) {
             (IOrderRouterAccounting.PendingOrderView memory pending, uint64 nextOrderId) =
                 router.getPendingOrderView(orderId);
@@ -162,6 +168,16 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
                     && (intent.bounds.expectedConfigHash == bytes32(0)
                         || intent.bounds.expectedConfigHash == currentConfigHash)
             ) {
+                if (pending.isClose) {
+                    uint256 maxSideSize = pending.side == CfdTypes.Side.LONG ? maxLongSize : maxShortSize;
+                    if (pending.sizeDelta < maxSideSize) {
+                        position.partialCloseSideMask |= uint8(1) << uint8(pending.side);
+                    }
+                } else if (pending.side == CfdTypes.Side.LONG) {
+                    maxLongSize += pending.sizeDelta;
+                } else {
+                    maxShortSize += pending.sizeDelta;
+                }
                 bool fullExitOnly = pending.isClose && book.closeRequiresFullExit(orderId);
                 domain.executionBountyAssets = intent.executionBountyAssets;
                 position = _projectPendingOrder(position, liveSide, pending, intent, fullExitOnly, domain, riskParams);

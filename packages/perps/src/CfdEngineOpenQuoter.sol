@@ -122,6 +122,10 @@ contract CfdEngineOpenQuoter {
         }
 
         Context memory ctx = _context(projected, probe.order, price);
+        // planOpen locks only the order margin left after carry that pledge and other free cash could not pay.
+        ctx.marginDelta = CfdEnginePlanLib.openMarginAfterCarry(
+            raw.accountBuckets.freeSettlementAssets, projected.accountBuckets.freeSettlementAssets, ctx.marginDelta
+        );
         return _search(raw, probe, ctx, low, _upperBound(ctx));
     }
 

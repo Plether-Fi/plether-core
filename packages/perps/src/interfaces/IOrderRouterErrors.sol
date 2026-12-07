@@ -15,6 +15,8 @@ interface IOrderRouterErrors {
     error OrderRouter__SettlementFloorUnsupported();
     /// @notice A close order cannot pin post-position equity or leverage bounds.
     error OrderRouter__ClosePositionBoundsUnsupported();
+    /// @notice A same-side open/increase cannot be queued behind a pending partial close.
+    error OrderRouter__SameSideOpenWithPendingPartialClose();
     /// @notice A pending funded-floor open must finish before another fresh order is committed.
     error OrderRouter__SettlementFloorOrderPending(uint64 orderId);
     /// @notice Custody cannot fund both the requested minimum and the complete gross-debit allowance.
