@@ -616,4 +616,256 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         }
     }
 
+    function test_BandRejectsConcaveNegativeVpiInteriorPeakAcrossBounds() public {
+        uint256[2] memory tolerances = [uint256(TOLERANCE_BPS), uint256(500)];
+        for (uint256 t; t < tolerances.length; ++t) {
+            uint256 checkpoint = vm.snapshotState();
+            uint256 tolBps = tolerances[t];
+            uint256 netDepth = pool.totalAssets();
+            uint256 lots = (netDepth / 4) / BOUNTY_PRICE;
+            uint256 size = lots * CfdTypes.SIZE_QUANTUM;
+            uint256 notional = lots * BOUNTY_PRICE;
+            uint256 feeBps = engine.executionFeeBps();
+            assertGt(feeBps, 0);
+
+            // Calibrate vpiFactor so -vpi(BOUNTY_PRICE) == fee(BOUNTY_PRICE) / 2, placing the concave
+            // `fee(p) + vpi(p) = a*p - b*p^2` peak directly inside `(lowPrice, highPrice)` near BOUNTY_PRICE.
+            ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+            cfg.riskParams.vpiFactor = Math.mulDiv(netDepth * feeBps, 1e18, 10_000 * notional);
+            cfg.minOpenSlippageToleranceBps = tolBps;
+            engineAdmin.proposeRiskConfig(cfg);
+            vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+            engineAdmin.finalizeRiskConfig();
+            router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+            (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, tolBps);
+
+            // Seed opposing LONG skew from BOUNTY_OTHER so BOUNTY_TRADER's SHORT is skew-reducing (`vpi < 0`).
+            uint256 traderMargin = notional / 2;
+            uint256 traderFunding = notional;
+            _fundTrader(BOUNTY_OTHER, traderFunding);
+            _fundTrader(BOUNTY_TRADER, traderFunding);
+            OrderV3Types.OrderRequest memory seedLong = _openRequest(CfdTypes.Side.LONG, size, traderMargin, lowPrice);
+            vm.prank(BOUNTY_OTHER);
+            uint64 seedId = router.commitOrder(seedLong);
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory seedRes = router.executeOrder(seedId, _mockPythUpdateData(BOUNTY_PRICE));
+            assertEq(uint8(seedRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+            // Probe assessments at lowPrice, highPrice, and the analytical peakPrice.
+            uint256 preProbe = vm.snapshotState();
+            OrderV3Types.OrderRequest memory probeReq = _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 probeId = router.commitOrder(probeReq);
+            uint256 bounty = router.lifecycleBook().pendingIntent(probeId).executionBountyAssets;
+            OrderV3Types.ExecutionAssessment memory lowAssess =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), lowPrice);
+            OrderV3Types.ExecutionAssessment memory highAssess =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), highPrice);
+            assertLt(highAssess.vpiAssets, 0, "counter-skew open has negative VPI");
+            uint256 peakPrice =
+                Math.mulDiv(highPrice, highAssess.executionFeeAssets, 2 * uint256(-highAssess.vpiAssets));
+            assertGt(peakPrice, lowPrice, "peak lies strictly above lowPrice");
+            assertLt(peakPrice, highPrice, "peak lies strictly below highPrice");
+            OrderV3Types.ExecutionAssessment memory peakAssess =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), peakPrice);
+            assertTrue(vm.revertToStateAndDelete(preProbe));
+
+            uint256 endpointMaxAction =
+                Math.max(lowAssess.actionChargeAssessedAssets, highAssess.actionChargeAssessedAssets);
+            uint256 peakAction = peakAssess.actionChargeAssessedAssets;
+            assertGt(peakAction, endpointMaxAction, "concave fee+VPI peaks strictly above both endpoints");
+
+            uint256 endpointMinPostBal =
+                Math.min(lowAssess.postSettlementBalanceAssets, highAssess.postSettlementBalanceAssets);
+            uint256 peakPostBal = peakAssess.postSettlementBalanceAssets;
+            assertLt(peakPostBal, endpointMinPostBal, "convex post-settlement balance dips below both endpoints");
+
+            // 1. Endpoint maxActionChargeAssets (previously accepted!) now reverts at the interior peak.
+            OrderV3Types.OrderRequest memory tightAction =
+                _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+            tightAction.bounds.maxActionChargeAssets = endpointMaxAction;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    peakAction,
+                    endpointMaxAction
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightAction);
+
+            // Even raw peakAction + 2 (1 atom short of the 3-atom rounding slack) reverts.
+            tightAction.bounds.maxActionChargeAssets = peakAction + 2;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    peakAction + 3,
+                    peakAction + 2
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightAction);
+
+            // 2. Endpoint maxGrossAccountDebitAssets and peak + bounty + 2 revert.
+            OrderV3Types.OrderRequest memory tightGross =
+                _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+            tightGross.bounds.maxGrossAccountDebitAssets = endpointMaxAction + bounty;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    peakAction + bounty,
+                    endpointMaxAction + bounty
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightGross);
+
+            tightGross.bounds.maxGrossAccountDebitAssets = peakAction + bounty + 2;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    peakAction + bounty + 3,
+                    peakAction + bounty + 2
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightGross);
+
+            // 3. Endpoint minPostSettlementBalanceAssets and peakPostBal - 2 revert.
+            OrderV3Types.OrderRequest memory tightBal = _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+            tightBal.bounds.maxActionChargeAssets = peakAction + 3;
+            tightBal.bounds.maxGrossAccountDebitAssets = peakAction + bounty + 3;
+            tightBal.bounds.minPostSettlementBalanceAssets = endpointMinPostBal;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.PostSettlementBalance,
+                    peakPostBal,
+                    endpointMinPostBal
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightBal);
+
+            tightBal.bounds.minPostSettlementBalanceAssets = peakPostBal - 2;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.PostSettlementBalance,
+                    peakPostBal - 3,
+                    peakPostBal - 2
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightBal);
+
+            // 4. Slack-inclusive peak bounds pass commit and execute cleanly at lowPrice, peakPrice, and highPrice.
+            uint256[3] memory execPrices = [lowPrice, peakPrice, highPrice];
+            for (uint256 p; p < execPrices.length; ++p) {
+                uint256 execCheckpoint = vm.snapshotState();
+                OrderV3Types.OrderRequest memory validReq =
+                    _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+                validReq.bounds.maxActionChargeAssets = peakAction + 3;
+                validReq.bounds.maxGrossAccountDebitAssets = peakAction + bounty + 3;
+                validReq.bounds.minPostSettlementBalanceAssets = peakPostBal - 3;
+                vm.prank(BOUNTY_TRADER);
+                uint64 openId = router.commitOrder(validReq);
+                vm.warp(vm.getBlockTimestamp() + 2);
+                vm.prank(BOUNTY_KEEPER);
+                OrderV3Types.ExecutionResult memory execRes =
+                    router.executeOrder(openId, _mockPythUpdateData(execPrices[p]));
+                assertEq(uint8(execRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+                assertTrue(vm.revertToStateAndDelete(execCheckpoint));
+            }
+
+            assertTrue(vm.revertToStateAndDelete(checkpoint));
+        }
+    }
+
+    function test_BandAllowsZeroActionChargeOnDeepNetRebateWhileEnforcingPostBalanceSlack() public {
+        uint256 netDepth = pool.totalAssets();
+        uint256 lots = (netDepth / 4) / BOUNTY_PRICE;
+        uint256 size = lots * CfdTypes.SIZE_QUANTUM;
+        uint256 notional = lots * BOUNTY_PRICE;
+        uint256 feeBps = engine.executionFeeBps();
+
+        // Set vpiFactor = 4x the peak-matching factor so |vpi| ≈ 2 * fee (deep net rebate across the entire band).
+        ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+        cfg.riskParams.vpiFactor = Math.mulDiv(netDepth * feeBps * 4, 1e18, 10_000 * notional);
+        cfg.minOpenSlippageToleranceBps = 500;
+        engineAdmin.proposeRiskConfig(cfg);
+        vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+        engineAdmin.finalizeRiskConfig();
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, 500);
+        uint256 traderMargin = notional / 2;
+        uint256 traderFunding = notional;
+        _fundTrader(BOUNTY_OTHER, traderFunding);
+        _fundTrader(BOUNTY_TRADER, traderFunding);
+
+        OrderV3Types.OrderRequest memory seedLong = _openRequest(CfdTypes.Side.LONG, size, traderMargin, lowPrice);
+        vm.prank(BOUNTY_OTHER);
+        uint64 seedId = router.commitOrder(seedLong);
+        vm.warp(vm.getBlockTimestamp() + 2);
+        vm.prank(BOUNTY_KEEPER);
+        OrderV3Types.ExecutionResult memory seedRes = router.executeOrder(seedId, _mockPythUpdateData(BOUNTY_PRICE));
+        assertEq(uint8(seedRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+        uint256 preProbe = vm.snapshotState();
+        OrderV3Types.OrderRequest memory probeReq = _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+        vm.prank(BOUNTY_TRADER);
+        uint64 probeId = router.commitOrder(probeReq);
+        uint256 bounty = router.lifecycleBook().pendingIntent(probeId).executionBountyAssets;
+        OrderV3Types.ExecutionAssessment memory lowAssess =
+            policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), lowPrice);
+        OrderV3Types.ExecutionAssessment memory highAssess =
+            policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), highPrice);
+        assertTrue(vm.revertToStateAndDelete(preProbe));
+
+        assertLt(int256(lowAssess.executionFeeAssets) + lowAssess.vpiAssets + 3, 0, "deep net rebate across band");
+        assertLt(int256(highAssess.executionFeeAssets) + highAssess.vpiAssets + 3, 0);
+
+        // Even under deep net rebate, minPostSettlementBalanceAssets enforces the 3-atom rounding slack at lowPrice.
+        OrderV3Types.OrderRequest memory tightFloor = _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+        tightFloor.bounds.maxActionChargeAssets = 0;
+        tightFloor.bounds.maxGrossAccountDebitAssets = bounty;
+        tightFloor.bounds.minPostSettlementBalanceAssets = lowAssess.postSettlementBalanceAssets;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                OrderV3Types.ConstraintKind.PostSettlementBalance,
+                lowAssess.postSettlementBalanceAssets - 3,
+                lowAssess.postSettlementBalanceAssets
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(tightFloor);
+
+        // Zero maxActionChargeAssets and bounty-only maxGrossAccountDebitAssets remain valid and execute across band.
+        uint256[3] memory execPrices = [lowPrice, BOUNTY_PRICE, highPrice];
+        for (uint256 p; p < execPrices.length; ++p) {
+            uint256 execCheckpoint = vm.snapshotState();
+            OrderV3Types.OrderRequest memory rebateReq =
+                _openRequest(CfdTypes.Side.SHORT, size, traderMargin, highPrice);
+            rebateReq.bounds.maxActionChargeAssets = 0;
+            rebateReq.bounds.maxGrossAccountDebitAssets = bounty;
+            rebateReq.bounds.minPostSettlementBalanceAssets = clearinghouse.balanceAssets(BOUNTY_TRADER) - bounty;
+            vm.prank(BOUNTY_TRADER);
+            uint64 openId = router.commitOrder(rebateReq);
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory execRes =
+                router.executeOrder(openId, _mockPythUpdateData(execPrices[p]));
+            assertEq(uint8(execRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            assertTrue(vm.revertToStateAndDelete(execCheckpoint));
+        }
+    }
+
 }

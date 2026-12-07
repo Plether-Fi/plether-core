@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
@@ -24,6 +25,8 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
 
     uint256 private constant MAX_BULK_CLEANUP_IDS = 64;
     uint256 private constant CLEANUP_RETURN_GAS = 1_000_000;
+    // Covers integer-floor jitter across execution fee, pre-skew cost, post-skew cost, and peak-price estimation.
+    uint256 private constant CONCAVE_VPI_ROUNDING_SLACK_ASSETS = 3;
 
     /// @notice Settled receipt evidence does not match the risk-off or liquidation terminal reason.
     error OrderRecoverySidecar__InvalidSettledReason();
@@ -82,20 +85,86 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
         }
 
         ICfdOrderPolicyEvaluator evaluator = ICfdOrderPolicyEvaluator(host.policyEvaluator());
-        _assessOpenToleranceBand(evaluator, address(engine), orderId, lowPrice, highPrice);
+        _assessOpenToleranceBand(
+            evaluator, IOrderLifecycleBook(host.lifecycleBook()), address(engine), orderId, lowPrice, highPrice
+        );
     }
 
     function _assessOpenToleranceBand(
         ICfdOrderPolicyEvaluator evaluator,
+        IOrderLifecycleBook book,
         address engineAddress,
         uint64 orderId,
         uint256 lowPrice,
         uint256 highPrice
     ) private view {
-        evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
-        if (highPrice != lowPrice) {
-            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        OrderV3Types.ExecutionAssessment memory lowAssessment =
+            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
+        if (highPrice == lowPrice) {
+            return;
         }
+        OrderV3Types.ExecutionAssessment memory highAssessment =
+            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        if (highAssessment.vpiAssets >= 0) {
+            return;
+        }
+
+        // Under counter-skew (`vpiAssets < 0`), `fee(p) + vpi(p) = a*p - b*p^2` is concave with peak `p* = a / (2b)`.
+        uint256 negVpiHigh = _negativeMagnitude(highAssessment.vpiAssets);
+        uint256 peakPrice = Math.mulDiv(highPrice, highAssessment.executionFeeAssets, 2 * negVpiHigh);
+        OrderV3Types.ExecutionAssessment memory peakAssessment;
+        if (peakPrice <= lowPrice) {
+            peakAssessment = lowAssessment;
+        } else if (peakPrice >= highPrice) {
+            peakAssessment = highAssessment;
+        } else {
+            peakAssessment = evaluator.assessCommittedOrder(engineAddress, orderId, address(0), peakPrice);
+        }
+
+        _enforceConcaveVpiRoundingSlack(book.pendingIntent(orderId), peakAssessment);
+    }
+
+    function _enforceConcaveVpiRoundingSlack(
+        OrderV3Types.PendingIntent memory pending,
+        OrderV3Types.ExecutionAssessment memory peakAssessment
+    ) private pure {
+        uint256 feeWithSlack = peakAssessment.executionFeeAssets + CONCAVE_VPI_ROUNDING_SLACK_ASSETS;
+        uint256 negVpiPeak = peakAssessment.vpiAssets < 0 ? _negativeMagnitude(peakAssessment.vpiAssets) : 0;
+        if (feeWithSlack > negVpiPeak) {
+            uint256 worstActionCharge = pending.commitment.carryCollectedAssets + (feeWithSlack - negVpiPeak);
+            uint256 worstGrossDebit = worstActionCharge + pending.executionBountyAssets;
+            if (worstGrossDebit > pending.bounds.maxGrossAccountDebitAssets) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    worstGrossDebit,
+                    pending.bounds.maxGrossAccountDebitAssets
+                );
+            }
+            if (worstActionCharge > pending.bounds.maxActionChargeAssets) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.ActionCharge, worstActionCharge, pending.bounds.maxActionChargeAssets
+                );
+            }
+        }
+
+        uint256 minPostSettlement = pending.bounds.minPostSettlementBalanceAssets;
+        if (minPostSettlement != 0) {
+            uint256 worstPostSettlement =
+                Math.saturatingSub(peakAssessment.postSettlementBalanceAssets, CONCAVE_VPI_ROUNDING_SLACK_ASSETS);
+            if (worstPostSettlement < minPostSettlement) {
+                revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation(
+                    OrderV3Types.ConstraintKind.PostSettlementBalance, worstPostSettlement, minPostSettlement
+                );
+            }
+        }
+    }
+
+    function _negativeMagnitude(
+        int256 value
+    ) private pure returns (uint256) {
+        // Safe for all `value < 0`, including `type(int256).min`.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return uint256(-(value + 1)) + 1;
     }
 
     function expireOrder(
