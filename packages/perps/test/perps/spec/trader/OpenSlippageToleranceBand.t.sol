@@ -1064,7 +1064,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
             OrderV3Types.OrderRequest memory req = _openRequest(CfdTypes.Side.LONG, bandCapSize, 15_000e6, lowPrice);
             vm.prank(BOUNTY_TRADER);
             uint64 orderId = router.commitOrder(req);
-            assertEq(router.lifecycleBook().openCommitNetDepthAssets(orderId), commitDepth);
+            assertEq(router.lifecycleBook().openCommitMaxSkewAssets(orderId), Math.mulDiv(commitDepth, 0.4e18, 1e18));
 
             router.settleLpEpoch(_mockPythUpdateData(BOUNTY_PRICE));
             assertEq(pool.totalAssets(), commitDepth + lpDepositAssets);
@@ -1074,7 +1074,7 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
                 _bountyExecute(orderId, highPrice + 500_000, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Failed);
             assertEq(uint8(receipt.reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
             assertEq(receipt.failure.code, uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH));
-            assertEq(router.lifecycleBook().openCommitNetDepthAssets(orderId), 0);
+            assertEq(router.lifecycleBook().openCommitMaxSkewAssets(orderId), 0);
             assertTrue(vm.revertToStateAndDelete(cp));
         }
 

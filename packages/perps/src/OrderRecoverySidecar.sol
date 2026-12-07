@@ -103,14 +103,17 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
     ) private view {
         OrderV3Types.ExecutionAssessment memory lowAssessment =
             evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
-        if (highPrice == lowPrice) {
-            _validatePendingSkewAtPrice(book, side, highPrice);
-            return;
+        OrderV3Types.ExecutionAssessment memory highAssessment = highPrice == lowPrice
+            ? lowAssessment
+            : evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        // `registerPending` has already added this order's lots to `unexpiredOpenLots()`.
+        uint8 pendingSkewCode = book.pendingOpenSkewRevertCode(side, 0, highPrice);
+        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
+            revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated, pendingSkewCode, false
+            );
         }
-        OrderV3Types.ExecutionAssessment memory highAssessment =
-            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
-        _validatePendingSkewAtPrice(book, side, highPrice);
-        if (highAssessment.vpiAssets >= 0) {
+        if (highPrice == lowPrice || highAssessment.vpiAssets >= 0) {
             return;
         }
 
@@ -161,20 +164,6 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
                     OrderV3Types.ConstraintKind.PostSettlementBalance, worstPostSettlement, minPostSettlement
                 );
             }
-        }
-    }
-
-    function _validatePendingSkewAtPrice(
-        IOrderLifecycleBook book,
-        CfdTypes.Side side,
-        uint256 price
-    ) private view {
-        // `registerPending` has already added this order's lots to `unexpiredOpenLots()`.
-        uint8 pendingSkewCode = book.pendingOpenSkewRevertCode(side, 0, price);
-        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
-            revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
-                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated, pendingSkewCode, false
-            );
         }
     }
 

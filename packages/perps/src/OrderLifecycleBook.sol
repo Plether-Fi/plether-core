@@ -45,6 +45,10 @@ interface IOrderLifecycleEngineConfigView {
 
     function protocolTreasury() external view returns (address);
 
+    function totalTraderClaimBalanceAssets() external view returns (uint256);
+
+    function totalPositiveVpiAccruedAssets() external view returns (uint256);
+
 }
 
 /// @dev Common finalized-configuration version surface exposed by both immutable admin contracts.
@@ -58,15 +62,6 @@ interface IOrderLifecycleAdminConfigView {
 interface IOrderLifecyclePoolConfigView {
 
     function markStalenessLimit() external view returns (uint256);
-
-}
-
-/// @dev Engine liability views used to record commit-time net pool depth for pending open orders.
-interface IOrderLifecycleEngineDepthView {
-
-    function totalTraderClaimBalanceAssets() external view returns (uint256);
-
-    function totalPositiveVpiAccruedAssets() external view returns (uint256);
 
 }
 
@@ -152,7 +147,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         uint64 reserveCutoff;
         CfdTypes.Side reserveSide;
         bool reservesClose;
-        uint256 commitNetDepthAssets;
+        uint256 commitMaxSkewAssets;
     }
 
     /// @notice Ephemeral policy and identity required to authenticate terminal settlement.
@@ -181,45 +176,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     mapping(uint256 group => mapping(uint256 bucket => uint256[2] lotsBySide))[DEADLINE_LEVELS] private _lotsByDeadline;
 
     /// @inheritdoc IOrderLifecycleBook
-    function unexpiredOpenLots() external view override returns (uint256 longLots, uint256 shortLots) {
-        return _unexpiredOpenLots();
-    }
-
-    /// @inheritdoc IOrderLifecycleBook
-    function unexpiredCloseLots() external view override returns (uint256 longLots, uint256 shortLots) {
-        return _unexpiredCloseLots();
-    }
-
-    /// @inheritdoc IOrderLifecycleBook
-    function pendingOpenSkewRevertCode(
-        CfdTypes.Side side,
-        uint256 additionalSizeDelta,
-        uint256 price
-    ) external view override returns (uint8) {
-        (uint256 pendingSameLots, uint256 closingOppLots) = _pendingSideLots(side);
-        if (pendingSameLots == 0 && closingOppLots == 0) {
-            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
-        }
-        (bool ok, uint256 projectedSkewLots) = _projectedPendingSkewLots(
-            side, pendingSameLots, closingOppLots, additionalSizeDelta / CfdTypes.SIZE_QUANTUM
-        );
-        if (!ok) {
-            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
-        }
-        if (projectedSkewLots == 0) {
-            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
-        }
-        if (price != 0 && projectedSkewLots > type(uint256).max / price) {
-            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
-        }
-        uint256 maxSkewAssets = Math.mulDiv(_netPoolDepthAssets(), _maxSkewRatio(), CfdMath.WAD);
-        if (projectedSkewLots * price > maxSkewAssets) {
-            return uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH);
-        }
-        return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
-    }
-
-    function _unexpiredOpenLots() private view returns (uint256 longLots, uint256 shortLots) {
+    function unexpiredOpenLots() public view override returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _openReserveWindow;
         if (
             window.pendingCount == 0 || block.timestamp > window.latestDeadline
@@ -230,7 +187,8 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         return _unexpiredLots(window.riskOffCutoff, window.latestDeadline);
     }
 
-    function _unexpiredCloseLots() private view returns (uint256 longLots, uint256 shortLots) {
+    /// @inheritdoc IOrderLifecycleBook
+    function unexpiredCloseLots() public view override returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _closeReserveWindow;
         if (window.pendingCount == 0 || block.timestamp > window.latestDeadline) {
             return (0, 0);
@@ -238,46 +196,57 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         return _unexpiredLots(CLOSE_RESERVES, window.latestDeadline);
     }
 
-    function _pendingSideLots(
-        CfdTypes.Side side
-    ) private view returns (uint256 pendingSameLots, uint256 closingOppLots) {
-        (uint256 pendingLongLots, uint256 pendingShortLots) = _unexpiredOpenLots();
-        (uint256 closingLongLots, uint256 closingShortLots) = _unexpiredCloseLots();
-        bool isLong = side == CfdTypes.Side.LONG;
-        pendingSameLots = isLong ? pendingLongLots : pendingShortLots;
-        closingOppLots = isLong ? closingShortLots : closingLongLots;
-    }
-
-    function _projectedPendingSkewLots(
+    /// @inheritdoc IOrderLifecycleBook
+    function pendingOpenSkewRevertCode(
         CfdTypes.Side side,
-        uint256 pendingSameLots,
-        uint256 closingOppLots,
-        uint256 addedLots
-    ) private view returns (bool ok, uint256 projectedSkewLots) {
-        (, uint256 sameOi,,) = ICfdEngineCore(ENGINE).sides(uint8(side));
-        (, uint256 oppOi,,) =
-            ICfdEngineCore(ENGINE).sides(uint8(side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG));
-        uint256 sameLots = sameOi / CfdTypes.SIZE_QUANTUM;
-        uint256 oppLots = Math.saturatingSub(oppOi / CfdTypes.SIZE_QUANTUM, closingOppLots);
-        if (
-            pendingSameLots > type(uint256).max - sameLots || addedLots > type(uint256).max - sameLots - pendingSameLots
-        ) {
-            return (false, 0);
+        uint256 additionalSizeDelta,
+        uint256 price
+    ) external view override returns (uint8) {
+        uint256 pendingSame;
+        uint256 closingOpp;
+        {
+            (uint256 openLong, uint256 openShort) = unexpiredOpenLots();
+            (uint256 closeLong, uint256 closeShort) = unexpiredCloseLots();
+            bool isLong = side == CfdTypes.Side.LONG;
+            pendingSame = isLong ? openLong : openShort;
+            closingOpp = isLong ? closeShort : closeLong;
         }
-        uint256 projectedSameLots = sameLots + pendingSameLots + addedLots;
-        return (true, projectedSameLots > oppLots ? projectedSameLots - oppLots : 0);
+        if (pendingSame == 0 && closingOpp == 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+        }
+        uint256 projectedSkewLots;
+        {
+            (, uint256 sameOi,,) = ICfdEngineCore(ENGINE).sides(uint8(side));
+            (, uint256 oppOi,,) = ICfdEngineCore(ENGINE)
+                .sides(uint8(side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG));
+            uint256 sameLots = sameOi / CfdTypes.SIZE_QUANTUM;
+            uint256 addedLots = additionalSizeDelta / CfdTypes.SIZE_QUANTUM;
+            if (pendingSame > type(uint256).max - sameLots || addedLots > type(uint256).max - sameLots - pendingSame) {
+                return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+            }
+            uint256 projectedSame = sameLots + pendingSame + addedLots;
+            uint256 oppLots = Math.saturatingSub(oppOi / CfdTypes.SIZE_QUANTUM, closingOpp);
+            if (projectedSame <= oppLots) {
+                return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+            }
+            projectedSkewLots = projectedSame - oppLots;
+        }
+        if (price != 0 && projectedSkewLots > type(uint256).max / price) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+        }
+        return projectedSkewLots * price > _currentMaxSkewAssets()
+            ? uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+            : uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
     }
 
-    function _netPoolDepthAssets() private view returns (uint256) {
-        return PositionRiskAccountingLib.computeNetPoolDepthAssets(
+    function _currentMaxSkewAssets() private view returns (uint256) {
+        uint256 netDepth = PositionRiskAccountingLib.computeNetPoolDepthAssets(
             IHousePool(HOUSE_POOL).totalAssets(),
-            IOrderLifecycleEngineDepthView(ENGINE).totalTraderClaimBalanceAssets(),
-            IOrderLifecycleEngineDepthView(ENGINE).totalPositiveVpiAccruedAssets()
+            IOrderLifecycleEngineConfigView(ENGINE).totalTraderClaimBalanceAssets(),
+            IOrderLifecycleEngineConfigView(ENGINE).totalPositiveVpiAccruedAssets()
         );
-    }
-
-    function _maxSkewRatio() private view returns (uint256 maxSkewRatio) {
-        (, maxSkewRatio,,,,,,,,) = ICfdEngineCore(ENGINE).riskParams();
+        (, uint256 maxSkewRatio,,,,,,,,) = ICfdEngineCore(ENGINE).riskParams();
+        return Math.mulDiv(netDepth, maxSkewRatio, CfdMath.WAD);
     }
 
     function _unexpiredLots(
@@ -577,7 +546,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         effects.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
         effects.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
         _recordCommitment(orderId, effects);
-        pending.commitNetDepthAssets = _netPoolDepthAssets();
+        pending.commitMaxSkewAssets = _currentMaxSkewAssets();
     }
 
     function recordCommitment(
@@ -768,10 +737,10 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     }
 
     /// @inheritdoc IOrderLifecycleBook
-    function openCommitNetDepthAssets(
+    function openCommitMaxSkewAssets(
         uint64 orderId
     ) external view override returns (uint256) {
-        return _pendingIntents[orderId].commitNetDepthAssets;
+        return _pendingIntents[orderId].commitMaxSkewAssets;
     }
 
     function _expandCommitment(

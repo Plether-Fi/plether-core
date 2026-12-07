@@ -115,8 +115,8 @@ interface IOrderLifecycleBook {
         uint64 orderId
     ) external view returns (bool);
 
-    /// @notice Net pool depth recorded when a pending open order committed; zero for closes or unset intents.
-    function openCommitNetDepthAssets(
+    /// @notice Commit-time skew cap recorded for a pending open order; zero for closes or unset intents.
+    function openCommitMaxSkewAssets(
         uint64 orderId
     ) external view returns (uint256);
 

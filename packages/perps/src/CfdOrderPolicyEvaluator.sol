@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
-import {CfdMath} from "@plether/perps/CfdMath.sol";
 import {CfdOrderPolicyEvaluatorBase, ICfdOrderPolicyEngineView} from "@plether/perps/CfdOrderPolicyEvaluatorBase.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
@@ -149,47 +147,35 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
                 );
             }
         } else {
-            _enforceCommittedSkewDepthCap(book, order, snapshot, context.currentOraclePrice);
+            _enforceCommittedSkewCap(
+                book.openCommitMaxSkewAssets(order.orderId), order, snapshot, context.currentOraclePrice
+            );
         }
     }
 
-    /// @dev Prevents post-commit pool depth growth (such as `settleLpEpoch` maturing an LP deposit) from loosening
-    ///      the skew cap for an already-committed open order, while live depth drops remain enforced by `planOpen`.
-    function _enforceCommittedSkewDepthCap(
-        IOrderLifecycleBook book,
+    /// @dev Prevents post-commit pool depth growth (such as `settleLpEpoch`) from loosening a pending open's skew cap.
+    function _enforceCommittedSkewCap(
+        uint256 maxSkewAssets,
         CfdTypes.Order memory order,
         CfdEnginePlanTypes.RawSnapshot memory snapshot,
         uint256 executionPrice
-    ) private view {
-        uint256 commitNetDepth = book.openCommitNetDepthAssets(order.orderId);
-        if (commitNetDepth == 0) {
+    ) private pure {
+        if (maxSkewAssets == 0) {
             return;
         }
-        uint256 postSkewLots = _postOpenSkewLots(snapshot, order.side, order.sizeDelta / CfdTypes.SIZE_QUANTUM);
-        if (postSkewLots == 0) {
-            return;
-        }
-        uint256 cappedPrice = executionPrice > snapshot.capPrice ? snapshot.capPrice : executionPrice;
-        uint256 maxSkewAssets = Math.mulDiv(commitNetDepth, snapshot.riskParams.maxSkewRatio, CfdMath.WAD);
-        if (postSkewLots * cappedPrice > maxSkewAssets) {
+        uint256 longLots = snapshot.longSide.openInterest / CfdTypes.SIZE_QUANTUM;
+        uint256 shortLots = snapshot.shortSide.openInterest / CfdTypes.SIZE_QUANTUM;
+        uint256 samePost =
+            (order.side == CfdTypes.Side.LONG ? longLots : shortLots) + order.sizeDelta / CfdTypes.SIZE_QUANTUM;
+        uint256 oppLots = order.side == CfdTypes.Side.LONG ? shortLots : longLots;
+        uint256 price = executionPrice > snapshot.capPrice ? snapshot.capPrice : executionPrice;
+        if (samePost > oppLots && (samePost - oppLots) * price > maxSkewAssets) {
             revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
                 CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated,
                 uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH),
                 false
             );
         }
-    }
-
-    function _postOpenSkewLots(
-        CfdEnginePlanTypes.RawSnapshot memory snapshot,
-        CfdTypes.Side side,
-        uint256 addedLots
-    ) private pure returns (uint256) {
-        uint256 longLots = snapshot.longSide.openInterest / CfdTypes.SIZE_QUANTUM;
-        uint256 shortLots = snapshot.shortSide.openInterest / CfdTypes.SIZE_QUANTUM;
-        uint256 samePostLots = (side == CfdTypes.Side.LONG ? longLots : shortLots) + addedLots;
-        uint256 oppLots = side == CfdTypes.Side.LONG ? shortLots : longLots;
-        return samePostLots > oppLots ? samePostLots - oppLots : 0;
     }
 
     function _pending(
