@@ -64,6 +64,11 @@ contract CfdOrderPolicyEvaluator is CfdOrderPolicyEvaluatorBase, ICfdOrderPolicy
             }
         }
 
+        uint8 pendingSkewCode =
+            router.lifecycleBook().pendingOpenSkewRevertCode(request.side, request.sizeDelta, commitPrice);
+        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
+            revert IOrderRouterErrors.OrderRouter__PredictableOpenInvalid(pendingSkewCode);
+        }
         _validateOpenCommitFunding(engine, request, commitPrice, preview.vpiAssets);
     }
 

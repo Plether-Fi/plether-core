@@ -901,4 +901,136 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         }
     }
 
+    function _setSkewAndTolerance(
+        uint256 maxSkewRatio,
+        uint256 toleranceBps
+    ) private {
+        ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+        cfg.riskParams.maxSkewRatio = maxSkewRatio;
+        cfg.minOpenSlippageToleranceBps = toleranceBps;
+        engineAdmin.proposeRiskConfig(cfg);
+        vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+        engineAdmin.finalizeRiskConfig();
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+    }
+
+    function test_PendingSameSideOpenAndOpposingCloseSkewRejectedAtCommitAndBand() public {
+        _fundTrader(BOUNTY_TRADER, 50_000e6);
+        _fundTrader(BOUNTY_OTHER, 50_000e6);
+        uint256 baseCp = vm.snapshotState();
+
+        _setSkewAndTolerance(0.4e18, 0);
+        uint256 maxSkewAssets = Math.mulDiv(pool.totalAssets(), 0.4e18, 1e18);
+        uint256 capLots = maxSkewAssets / BOUNTY_PRICE;
+        uint256 capSize = capLots * CfdTypes.SIZE_QUANTUM;
+        uint256 smallSize = 2000e18;
+
+        _assertPendingOpenSkewBlockedAtCommitPrice(capSize, smallSize);
+        _assertPendingOpposingCloseSkewBlockedAtCommitPrice(capSize);
+
+        assertTrue(vm.revertToStateAndDelete(baseCp));
+        _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
+        _assertPendingOpenSkewBlockedAtHighPrice(capLots, smallSize);
+    }
+
+    function _assertPendingOpenSkewBlockedAtCommitPrice(
+        uint256 capSize,
+        uint256 smallSize
+    ) private {
+        uint256 cp = vm.snapshotState();
+        // Queue a tiny LONG on BOUNTY_TRADER, then attempt a cap-sized LONG on both same and second account.
+        OrderV3Types.OrderRequest memory smallReq = _openRequest(CfdTypes.Side.LONG, smallSize, 100e6, 1);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(smallReq);
+
+        OrderV3Types.OrderRequest memory sameAccBig = _openRequest(CfdTypes.Side.LONG, capSize, 15_000e6, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(sameAccBig);
+
+        OrderV3Types.OrderRequest memory otherAccBig = _openRequest(CfdTypes.Side.LONG, capSize, 15_000e6, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+            )
+        );
+        vm.prank(BOUNTY_OTHER);
+        router.commitOrder(otherAccBig);
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function _assertPendingOpposingCloseSkewBlockedAtCommitPrice(
+        uint256 capSize
+    ) private {
+        uint256 cp = vm.snapshotState();
+        // BOUNTY_OTHER holds 10k SHORT and queues its full close; BOUNTY_TRADER cannot lean on that SHORT to
+        // commit capSize + 5k LONG.
+        _open(BOUNTY_OTHER, CfdTypes.Side.SHORT, 10_000e18, 500e6, BOUNTY_PRICE);
+        OrderV3Types.OrderRequest memory closeShort = _bountyRequest(CfdTypes.Side.SHORT, true, 10_000e18, 0);
+        vm.prank(BOUNTY_OTHER);
+        router.commitOrder(closeShort);
+
+        OrderV3Types.OrderRequest memory bigLong = _openRequest(CfdTypes.Side.LONG, capSize + 5000e18, 15_000e6, 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(bigLong);
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function _assertPendingOpenSkewBlockedAtHighPrice(
+        uint256 capLots,
+        uint256 smallSize
+    ) private {
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+        uint256 smallLots = smallSize / CfdTypes.SIZE_QUANTUM;
+        uint64 id1;
+        {
+            // Queue smallSize LONG on BOUNTY_OTHER, then commit a LONG on BOUNTY_TRADER that fits cumulatively at
+            // commitPrice (`capLots`) but exceeds maxSkewAssets at highPrice.
+            OrderV3Types.OrderRequest memory smallReq = _openRequest(CfdTypes.Side.LONG, smallSize, 100e6, lowPrice);
+            vm.prank(BOUNTY_OTHER);
+            id1 = router.commitOrder(smallReq);
+        }
+        {
+            OrderV3Types.OrderRequest memory tightSecond =
+                _openRequest(CfdTypes.Side.LONG, (capLots - smallLots) * CfdTypes.SIZE_QUANTUM, 15_000e6, lowPrice);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdEngineTypes.CfdEngine__TypedOrderFailure.selector,
+                    CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH),
+                    false
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightSecond);
+        }
+        uint64 id2;
+        {
+            // Sizing so `(smallLots + secondLots) * highPrice <= maxSkewAssets` passes commit and executes at highPrice.
+            uint256 bandCapLots = Math.mulDiv(pool.totalAssets(), 0.4e18, 1e18) / highPrice;
+            OrderV3Types.OrderRequest memory safeSecond =
+                _openRequest(CfdTypes.Side.LONG, (bandCapLots - smallLots) * CfdTypes.SIZE_QUANTUM, 15_000e6, lowPrice);
+            vm.prank(BOUNTY_TRADER);
+            id2 = router.commitOrder(safeSecond);
+        }
+        vm.warp(vm.getBlockTimestamp() + 2);
+        bytes[] memory update = _mockPythUpdateData(highPrice);
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(id1, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(id2, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+    }
+
 }

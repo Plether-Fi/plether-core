@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity 0.8.39;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
+import {CfdMath} from "@plether/perps/CfdMath.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
 import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
+import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderLifecycleBook} from "@plether/perps/interfaces/IOrderLifecycleBook.sol";
 import {IOrderRouterEmergencyAdmin} from "@plether/perps/interfaces/IOrderRouterEmergencyAdmin.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
+import {PositionRiskAccountingLib} from "@plether/perps/libraries/PositionRiskAccountingLib.sol";
 
 /// @dev Minimal Router surface used to keep execution-config hashing outside size-constrained Router bytecode.
 interface IOrderLifecycleRouterConfigView {
@@ -54,6 +58,15 @@ interface IOrderLifecycleAdminConfigView {
 interface IOrderLifecyclePoolConfigView {
 
     function markStalenessLimit() external view returns (uint256);
+
+}
+
+/// @dev Engine liability views used to record commit-time net pool depth for pending open orders.
+interface IOrderLifecycleEngineDepthView {
+
+    function totalTraderClaimBalanceAssets() external view returns (uint256);
+
+    function totalPositiveVpiAccruedAssets() external view returns (uint256);
 
 }
 
@@ -168,6 +181,44 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
 
     /// @inheritdoc IOrderLifecycleBook
     function unexpiredOpenLots() external view override returns (uint256 longLots, uint256 shortLots) {
+        return _unexpiredOpenLots();
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
+    function unexpiredCloseLots() external view override returns (uint256 longLots, uint256 shortLots) {
+        return _unexpiredCloseLots();
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
+    function pendingOpenSkewRevertCode(
+        CfdTypes.Side side,
+        uint256 additionalSizeDelta,
+        uint256 price
+    ) external view override returns (uint8) {
+        (uint256 pendingSameLots, uint256 closingOppLots) = _pendingSideLots(side);
+        if (pendingSameLots == 0 && closingOppLots == 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+        }
+        (bool ok, uint256 projectedSkewLots) = _projectedPendingSkewLots(
+            side, pendingSameLots, closingOppLots, additionalSizeDelta / CfdTypes.SIZE_QUANTUM
+        );
+        if (!ok) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+        }
+        if (projectedSkewLots == 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+        }
+        if (price != 0 && projectedSkewLots > type(uint256).max / price) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
+        }
+        uint256 maxSkewAssets = Math.mulDiv(_netPoolDepthAssets(), _maxSkewRatio(), CfdMath.WAD);
+        if (projectedSkewLots * price > maxSkewAssets) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH);
+        }
+        return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+    }
+
+    function _unexpiredOpenLots() private view returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _openReserveWindow;
         if (
             window.pendingCount == 0 || block.timestamp > window.latestDeadline
@@ -178,13 +229,54 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         return _unexpiredLots(window.riskOffCutoff, window.latestDeadline);
     }
 
-    /// @inheritdoc IOrderLifecycleBook
-    function unexpiredCloseLots() external view override returns (uint256 longLots, uint256 shortLots) {
+    function _unexpiredCloseLots() private view returns (uint256 longLots, uint256 shortLots) {
         ReserveWindow memory window = _closeReserveWindow;
         if (window.pendingCount == 0 || block.timestamp > window.latestDeadline) {
             return (0, 0);
         }
         return _unexpiredLots(CLOSE_RESERVES, window.latestDeadline);
+    }
+
+    function _pendingSideLots(
+        CfdTypes.Side side
+    ) private view returns (uint256 pendingSameLots, uint256 closingOppLots) {
+        (uint256 pendingLongLots, uint256 pendingShortLots) = _unexpiredOpenLots();
+        (uint256 closingLongLots, uint256 closingShortLots) = _unexpiredCloseLots();
+        bool isLong = side == CfdTypes.Side.LONG;
+        pendingSameLots = isLong ? pendingLongLots : pendingShortLots;
+        closingOppLots = isLong ? closingShortLots : closingLongLots;
+    }
+
+    function _projectedPendingSkewLots(
+        CfdTypes.Side side,
+        uint256 pendingSameLots,
+        uint256 closingOppLots,
+        uint256 addedLots
+    ) private view returns (bool ok, uint256 projectedSkewLots) {
+        (, uint256 sameOi,,) = ICfdEngineCore(ENGINE).sides(uint8(side));
+        (, uint256 oppOi,,) =
+            ICfdEngineCore(ENGINE).sides(uint8(side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG));
+        uint256 sameLots = sameOi / CfdTypes.SIZE_QUANTUM;
+        uint256 oppLots = Math.saturatingSub(oppOi / CfdTypes.SIZE_QUANTUM, closingOppLots);
+        if (
+            pendingSameLots > type(uint256).max - sameLots || addedLots > type(uint256).max - sameLots - pendingSameLots
+        ) {
+            return (false, 0);
+        }
+        uint256 projectedSameLots = sameLots + pendingSameLots + addedLots;
+        return (true, projectedSameLots > oppLots ? projectedSameLots - oppLots : 0);
+    }
+
+    function _netPoolDepthAssets() private view returns (uint256) {
+        return PositionRiskAccountingLib.computeNetPoolDepthAssets(
+            IHousePool(HOUSE_POOL).totalAssets(),
+            IOrderLifecycleEngineDepthView(ENGINE).totalTraderClaimBalanceAssets(),
+            IOrderLifecycleEngineDepthView(ENGINE).totalPositiveVpiAccruedAssets()
+        );
+    }
+
+    function _maxSkewRatio() private view returns (uint256 maxSkewRatio) {
+        (, maxSkewRatio,,,,,,,,) = ICfdEngineCore(ENGINE).riskParams();
     }
 
     function _unexpiredLots(

@@ -2,9 +2,11 @@
 pragma solidity 0.8.39;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineCore} from "@plether/perps/interfaces/ICfdEngineCore.sol";
+import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
@@ -86,7 +88,7 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
 
         ICfdOrderPolicyEvaluator evaluator = ICfdOrderPolicyEvaluator(host.policyEvaluator());
         _assessOpenToleranceBand(
-            evaluator, IOrderLifecycleBook(host.lifecycleBook()), address(engine), orderId, lowPrice, highPrice
+            evaluator, IOrderLifecycleBook(host.lifecycleBook()), address(engine), orderId, side, lowPrice, highPrice
         );
     }
 
@@ -95,16 +97,19 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
         IOrderLifecycleBook book,
         address engineAddress,
         uint64 orderId,
+        CfdTypes.Side side,
         uint256 lowPrice,
         uint256 highPrice
     ) private view {
         OrderV3Types.ExecutionAssessment memory lowAssessment =
             evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
         if (highPrice == lowPrice) {
+            _validatePendingSkewAtPrice(book, side, highPrice);
             return;
         }
         OrderV3Types.ExecutionAssessment memory highAssessment =
             evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
+        _validatePendingSkewAtPrice(book, side, highPrice);
         if (highAssessment.vpiAssets >= 0) {
             return;
         }
@@ -156,6 +161,20 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
                     OrderV3Types.ConstraintKind.PostSettlementBalance, worstPostSettlement, minPostSettlement
                 );
             }
+        }
+    }
+
+    function _validatePendingSkewAtPrice(
+        IOrderLifecycleBook book,
+        CfdTypes.Side side,
+        uint256 price
+    ) private view {
+        // `registerPending` has already added this order's lots to `unexpiredOpenLots()`.
+        uint8 pendingSkewCode = book.pendingOpenSkewRevertCode(side, 0, price);
+        if (pendingSkewCode != uint8(CfdEnginePlanTypes.OpenRevertCode.OK)) {
+            revert ICfdEngineTypes.CfdEngine__TypedOrderFailure(
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated, pendingSkewCode, false
+            );
         }
     }
 
