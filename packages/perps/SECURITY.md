@@ -1066,8 +1066,9 @@ The perps system uses LP-capital carry instead of a side-to-side rate mechanism.
   then apply the full incoming credit. The credit can fund retained arrears at a later checkpoint, including at the same
   timestamp; it is not collected or waived in this call. Claim liquidity checks run after collection, and any failure
   rolls back the collection and credit
-- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close applies its execution
-  bounds to carry and records carry in the receipt when the close executes.
+- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close collects carry and
+  records it in the receipt when the close executes. Execution-time carry is not checked against the close limits, so
+  carry cannot block a take-profit/stop-loss close.
 - realization points: open, close, liquidation, add margin, and owner clearinghouse
   `deposit` / `depositMargin` / withdraw paths. Exposure/rate changes checkpoint the old interval; Engine-owned
   claim and recapitalization hooks retain their index checkpoints. Margin and pool changes do not change the carry
@@ -1662,6 +1663,14 @@ indexer bindings. The deployment scripts do not migrate old protection or order-
   price until `updateMarkPrice()` is called. Execution always validates fresh signed Pyth data and current risk
   independently; the protocol accepts this commit-time staleness tradeoff so order submission stays cheap,
   low-latency, and open to everyone rather than gated on paid Pyth feed subscription access.
+- **Execution-time VPI uses live pool depth rather than commit-time depth (LP-redemption repricing residual).**
+  While `HousePool` reserves pending-open capacity for solvency and skew limits through each order's deadline (PR #157)
+  and the LP keeper processes pending orders ahead of epoch settlement (PR #156), an LP redemption can still withdraw
+  unreserved excess pool cash before an open executes. Because VPI scales inversely with live economic depth, a trader
+  holding a large matured Junior redemption who beats the order keeper during the brief unsettled top-of-hour window
+  could raise VPI enough to fail a razor-thin-margin open (`INSUFFICIENT_INITIAL_MARGIN`) for the execution bounty.
+  The protocol accepts this narrow, capital-intensive residual rather than decoupling VPI pricing depth from live pool
+  solvency depth across the planner and engine.
 
 ## Emergency Procedures
 
