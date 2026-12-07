@@ -1390,7 +1390,9 @@ library CfdEnginePlanLib {
     ) private pure returns (uint256 unlockAssets) {
         uint256 closeAllocationAssets = cs.remainingSize == 0
             ? cs.marginToFreeAssets
-            : ((snap.position.margin - snap.protectedPositionMarginAssets) * delta.sizeDelta) / snap.position.size;
+            : Math.mulDiv(
+                snap.position.margin - snap.protectedPositionMarginAssets, delta.sizeDelta, snap.position.size
+            );
         uint256 unusedCloseAllocationAssets = closeAllocationAssets > delta.pricePnlPledgeConsumedAssets
             ? closeAllocationAssets - delta.pricePnlPledgeConsumedAssets
             : 0;
