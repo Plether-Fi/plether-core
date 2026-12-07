@@ -32,16 +32,15 @@ contract PerpsPoolEpochForkTest is BasePerpTest {
     uint256 internal constant BEFORE_NEUTRAL_MARK = 97_578_223;
     uint256 internal constant AFTER_NEUTRAL_MARK = 97_577_193;
     uint256 internal constant OPEN_ENTRY_PRICE = 97_576_759;
-    // Seed junior/senior = 1,000e6 each; first 3,600-second 8% coupon = 9,132 settlement asset atoms.
-    // Initial junior supply S = 1e12 + floor(1e12 * (1e12 + 1000) / (1e9 - 9132 + 1))
-    // = 1,001,009,132,083,385. The next coupon is floor(1,000,009,132 * 800 * 80,607,608
-    // / (10,000 * 31,536,000)) = 204,485,905. The 100-lot LONG loses 43,400 atoms at
-    // AFTER_NEUTRAL_MARK, so junior NAV N = 1,000,999,990,868 - 204,485,905 + 43,400
-    // = 1,000,795,548,363. Uncollected carry is not price PnL or recognized pool revenue.
-    // Redeem floor(S/100) shares: R = floor(floor(S/100) * (N+1) / (S+1000)).
-    // Then deposit 1e10 atoms: mint floor(1e10 * (S-floor(S/100)+1000) / (N-R+1)).
-    uint256 internal constant EXPECTED_REDEEM_ASSETS = 10_007_955_483;
-    uint256 internal constant EXPECTED_DEPOSIT_SHARES = 10_002_134_139_386;
+    // Seed junior/senior = 1,000e6 each; seed-only Senior accrues zero coupon (_isSeniorSeedOnly).
+    // Initial junior supply S = 1e12 + floor(1e12 * (1e12 + 1000) / (1e9 + 1))
+    // = 1,001,000,000,000,000. The 100-lot LONG loses 43,400 atoms at AFTER_NEUTRAL_MARK, so
+    // junior NAV N = 1,001,000,000,000 + 43,400 = 1,001,000,043,400. Uncollected carry is not
+    // price PnL or recognized pool revenue.
+    // Redeem floor(S/100) shares: R = floor(floor(S/100) * (N+1) / (S+1000)) = 10,010,000,433.
+    // Then deposit 1e10 atoms: mint floor(1e10 * (S-floor(S/100)+1000) / (N-R+1)) = 9,999,999,566,423.
+    uint256 internal constant EXPECTED_REDEEM_ASSETS = 10_010_000_433;
+    uint256 internal constant EXPECTED_DEPOSIT_SHARES = 9_999_999_566_423;
 
     string internal fixture;
     bytes32[] internal ids;
@@ -211,9 +210,9 @@ contract PerpsPoolEpochForkTest is BasePerpTest {
         _assertAccepted(afterTime);
         assertEq(_pythStorageHash(), storedPythBefore, "Live settlement must not mutate Pyth latest-price storage");
         assertEq(engine.terminalNavSnapshot().terminalLpPriceDeltaAssets, int256(43_400));
-        assertEq(pool.seniorPrincipal(), 1_204_495_037, "Senior receives the elapsed 8% coupon");
-        assertEq(pool.juniorPrincipal(), 1_000_787_592_880, "Junior NAV includes price PnL and both LP flows");
-        assertEq(juniorVault.totalSupply(), 1_001_001_174_901_938);
+        assertEq(pool.seniorPrincipal(), 1_000_000_000, "Seed-only Senior accrues no coupon");
+        assertEq(pool.juniorPrincipal(), 1_000_990_042_967, "Junior NAV includes price PnL and both LP flows");
+        assertEq(juniorVault.totalSupply(), 1_000_989_999_566_423);
         assertEq(juniorVault.pendingDepositRequest(requestId, DEPOSITOR), 0);
         assertEq(juniorVault.claimableDepositRequest(requestId, DEPOSITOR), DEPOSIT_ASSETS);
         assertEq(juniorVault.pendingRedeemRequest(requestId, address(this)), 0);

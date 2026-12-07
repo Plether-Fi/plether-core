@@ -100,7 +100,7 @@ class SettlementConfigurationTest(unittest.TestCase):
         self.assertEqual(inventory[engine_id], "script/DeployPerpsArbitrumSepolia.s.sol")
         self.assertEqual(inventory[validator_id], "packages/perps/src/CfdOrderAdmissionValidator.sol")
         self.assertTrue((self.root / inventory[validator_id]).is_file())
-        self.assertEqual(self.manifest["economics"]["minOpenSlippageToleranceBps"], 25)
+        self.assertEqual(self.manifest["economics"]["minOpenSlippageToleranceBps"], 5)
         self.assertEqual(self.manifest["economics"]["initialMarginBps"], 30)
         self.assertEqual(self.manifest["economics"]["fadMarginBps"], 200)
         self.assertEqual(self.manifest["economics"]["fadRunwaySeconds"], 600)
@@ -427,6 +427,56 @@ class ExportWorkflowTest(unittest.TestCase):
         self.output.mkdir()
         with self.assertRaisesRegex(ValueError, "already exists"):
             self.export()
+
+
+class ArbitrumOneMainnetConfigurationTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+        self.manifest = json.loads((self.root / "deployments/arbitrum-one-perps.template.json").read_text())
+
+    def test_arbitrum_one_template_validates_canonical_usdg_and_excludes_external_token_from_build(self):
+        release.validate_settlement_configuration(self.manifest)
+        self.assertEqual(self.manifest["network"], {"name": "arbitrum-one", "chainId": 42161})
+        self.assertEqual(self.manifest["release"]["pyth"], "0xff1a0f4744e8582DF1aE09D5611b887B6a12925C")
+        self.assertEqual(
+            self.manifest["contracts"]["settlementToken"]["address"],
+            "0x004B506865409877C9fA29bfb1ebA929984B9bbC",
+        )
+        self.assertEqual(self.manifest["economics"]["minOpenSlippageToleranceBps"], 5)
+        inventory = release.consumer_inventory(self.root, self.manifest)
+        self.assertIn("DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseEngine", inventory)
+        self.assertIn("DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseHousePool", inventory)
+        self.assertIn("DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseOracle", inventory)
+        self.assertIn("DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseRouter", inventory)
+        self.assertNotIn("DeployPerpsArbitrumSepolia.s.sol:MockUSDG", inventory)
+        self.assertEqual(
+            inventory["DeployPerpsArbitrumOne.s.sol:ArbitrumOneReleaseEngine"],
+            "script/DeployPerpsArbitrumOne.s.sol",
+        )
+
+    def test_arbitrum_one_rejects_mock_token_or_wrong_usdg_address_or_unconfigured_active_rewards(self):
+        for mutator in (
+            lambda m: m["settlementToken"].update(isMock=True),
+            lambda m: m["settlementToken"].update(name="Mock USDG"),
+            lambda m: m["settlementToken"].update(supportsReceiveWithAuthorization=False),
+            lambda m: m["contracts"]["settlementToken"].update(address="0x" + "11" * 20),
+            lambda m: m["contracts"]["settlementToken"].update(artifact="script/DeployPerpsArbitrumSepolia.s.sol:MockUSDG"),
+            lambda m: m["rewards"].update(status="not_applicable"),
+            lambda m: m["rewards"].update(status="active"),
+        ):
+            manifest = copy.deepcopy(self.manifest)
+            mutator(manifest)
+            with self.assertRaises(ValueError):
+                release.validate_settlement_configuration(manifest)
+
+    def test_arbitrum_one_accepts_active_rewards_with_separate_payout_wallet(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["rewards"].update(
+            status="active",
+            payoutAddress="0x" + "ab" * 20,
+            payoutController="0x" + "cd" * 20,
+        )
+        release.validate_settlement_configuration(manifest)
 
 
 if __name__ == "__main__":

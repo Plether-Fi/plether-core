@@ -586,7 +586,7 @@ interface IHousePool {
     function isTradingActive() external view returns (bool);
 
     /// @notice Returns whether the engine reports frozen-oracle mode.
-    /// @dev Uses the engine's canonical calendar, including weekends, day overrides and scheduled closures.
+    /// @dev Uses the engine's canonical calendar, including weekends and scheduled closures.
     /// @return Whether frozen-oracle policy is active
     function isOracleFrozen() external view returns (bool);
 

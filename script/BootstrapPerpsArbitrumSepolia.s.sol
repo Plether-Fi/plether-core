@@ -68,7 +68,7 @@ contract BootstrapPerpsArbitrumSepolia is Script {
     address internal constant RELEASE_PYTH = 0x0B73614636C855Bf23F342F307FB981A3e47f42B;
     uint256 internal constant RELEASE_SENIOR_SEED_ASSETS = 1e6;
     uint256 internal constant RELEASE_JUNIOR_SEED_ASSETS = 1e6;
-    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 25;
+    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 5;
     uint256 internal constant RELEASE_FAD_RUNWAY_SECONDS = 10 minutes;
     uint256 internal constant RELEASE_MAX_SENIOR_EXPOSURE_ASSETS = 40_000_000e6;
     uint256 internal constant RELEASE_MAX_SENIOR_SHARE_BPS = 8000;
@@ -79,7 +79,7 @@ contract BootstrapPerpsArbitrumSepolia is Script {
     uint256 internal constant RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS = 2500;
     uint256 internal constant RELEASE_MIN_ORDER_SETTLEMENT_DELAY = 2;
     uint256 internal constant RELEASE_BASKET_MAX_CONFIDENCE_RATIO_BPS = 25;
-    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 5;
+    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 2;
     uint256 internal constant RELEASE_JUNIOR_MAINTENANCE_FEE_APR_BPS = 0;
 
     bytes4 internal constant ERC165_INTERFACE_ID = 0x01ffc9a7;
@@ -196,7 +196,7 @@ contract BootstrapPerpsArbitrumSepolia is Script {
         require(redemptionMathSidecar.code.length > 0, "HousePool redemption math sidecar has no code");
         require(
             IHousePoolRedemptionMathSidecar(redemptionMathSidecar).implementationId()
-                == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+                == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "HousePool redemption math sidecar ID mismatch"
         );
     }

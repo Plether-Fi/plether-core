@@ -92,7 +92,7 @@ contract OrderRouterRiskOffRefundCallbackTest is BasePerpTest {
             _fundTrader(account, 2000e6);
             orderIds[i] = router.nextCommitId();
             vm.prank(account);
-            router.commitOrder(CfdTypes.Side.LONG, 10_000e18, 1000e6, MARK_PRICE, false);
+            router.commitOrder(CfdTypes.Side.LONG, 5000e18, 1000e6, MARK_PRICE, false);
         }
 
         routerAdmin.pause();

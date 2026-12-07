@@ -119,8 +119,8 @@ maximum only when your account policy intentionally permits that exposure.
 | `expectedConfigHash` | Exact execution configuration accepted by the account |
 | `maxExecutionBountyAssets` | Maximum order bounty reserved at commitment |
 | `maxExecutionNotionalAssets` | Maximum planner-assessed execution notional |
-| `maxGrossAccountDebitAssets` | Maximum aggregate settlement debit, consumed trader claims, and reserved bounty |
-| `maxActionChargeAssets` | Maximum assessed action charge after carry, signed virtual price impact (VPI), fees, and frozen spread are combined |
+| `maxGrossAccountDebitAssets` | Maximum aggregate settlement debit, consumed trader claims, and reserved bounty; execution-time carry is excluded |
+| `maxActionChargeAssets` | Maximum assessed action charge after signed virtual price impact (VPI), fees, and frozen spread are combined; execution-time carry is excluded |
 | `maxExplicitFeesAssets` | Maximum execution fee plus any frozen-close spread |
 | `maxPostPositionSize` | Maximum resulting position size |
 | `minPostSettlementBalanceAssets` | Minimum total internal settlement custody, including locked value; restrictions below |

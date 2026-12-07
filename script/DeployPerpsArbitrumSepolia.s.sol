@@ -79,7 +79,7 @@ contract ArbitrumSepoliaReleaseEngine is CfdEngine {
         CfdTypes.RiskParams memory riskParams_,
         uint256 frozenCloseSpreadBps_
     ) CfdEngine(settlementToken_, clearinghouse_, capPrice_, riskParams_, frozenCloseSpreadBps_) {
-        minOpenSlippageToleranceBps = 25;
+        minOpenSlippageToleranceBps = 5;
         fadRunwaySeconds = 10 minutes;
     }
 
@@ -149,6 +149,7 @@ contract ArbitrumSepoliaReleaseRouter is OrderRouter {
     {
         minOpenNotionalAssets = 1000e6;
         maxExecutionWindowSeconds = 30;
+        maxPendingOrders = 2;
         maxOpenOrderExecutionBountyAssets = 250_000;
         positionProtectionTriggerBountyAssets = 250_000;
     }
@@ -262,7 +263,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         );
         require(
             deployed.housePoolRedemptionMathSidecar.implementationId()
-                == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+                == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "HousePool redemption math sidecar ID mismatch"
         );
         deployed.housePool = new ArbitrumSepoliaReleaseHousePool(
@@ -504,7 +505,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         OrderRouterAdmin routerAdmin
     ) internal view {
         CfdEngine engine = CfdEngine(address(housePool.ENGINE()));
-        require(engine.minOpenSlippageToleranceBps() == 25, "Initial minimum open slippage tolerance mismatch");
+        require(engine.minOpenSlippageToleranceBps() == 5, "Initial minimum open slippage tolerance mismatch");
         require(engine.fadRunwaySeconds() == 10 minutes, "Initial FAD runway mismatch");
         require(CfdEngineAdmin(engine.admin()).riskConfigActivationTime() == 0, "Unexpected initial Engine proposal");
         require(housePool.maxSeniorExposureAssets() == 40_000_000e6, "Initial maximum senior exposure mismatch");
@@ -517,7 +518,7 @@ contract DeployPerpsArbitrumSepolia is Script {
         require(router.pletherOracle().minOrderSettlementDelay() == 2, "Initial order settlement delay mismatch");
         require(router.pletherOracle().adverseConfidenceMultiplierBps() == 2500, "Initial adverse multiplier mismatch");
         require(router.pletherOracle().basketMaxConfidenceRatioBps() == 25, "Initial basket confidence mismatch");
-        require(router.maxPendingOrders() == 5, "Initial pending-order limit mismatch");
+        require(router.maxPendingOrders() == 2, "Initial pending-order limit mismatch");
         require(routerAdmin.routerConfigActivationTime() == 0, "Unexpected initial Router proposal");
     }
 

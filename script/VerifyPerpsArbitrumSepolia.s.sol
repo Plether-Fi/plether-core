@@ -44,12 +44,13 @@ contract VerifyPerpsArbitrumSepolia is Script {
     uint256 internal constant RELEASE_MAX_SENIOR_SHARE_BPS = 8000;
     uint256 internal constant RELEASE_MIN_OPEN_NOTIONAL_ASSETS = 1000e6;
     uint256 internal constant RELEASE_MAX_EXECUTION_WINDOW_SECONDS = 30;
+    uint256 internal constant RELEASE_MAX_PENDING_ORDERS = 2;
     uint256 internal constant RELEASE_MAX_OPEN_ORDER_EXECUTION_BOUNTY_ASSETS = 250_000;
     uint256 internal constant RELEASE_POSITION_PROTECTION_TRIGGER_BOUNTY_ASSETS = 250_000;
     uint256 internal constant RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS = 2500;
     uint256 internal constant RELEASE_BASKET_MAX_CONFIDENCE_RATIO_BPS = 25;
     uint256 internal constant RELEASE_MIN_ORDER_SETTLEMENT_DELAY = 2;
-    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 25;
+    uint256 internal constant RELEASE_MIN_OPEN_SLIPPAGE_TOLERANCE_BPS = 5;
     uint256 internal constant RELEASE_FAD_RUNWAY_SECONDS = 10 minutes;
     uint256 internal constant RELEASE_JUNIOR_MAINTENANCE_FEE_APR_BPS = 0;
 
@@ -260,7 +261,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
         );
         require(deployed.terminalNavBook.SIZE_QUANTUM() == 1e20, "Position quantum mismatch");
         require(
-            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+            deployed.redemptionMathSidecar.implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "Redemption math implementation mismatch"
         );
 
@@ -466,7 +467,7 @@ contract VerifyPerpsArbitrumSepolia is Script {
             deployed.oracle.adverseConfidenceMultiplierBps() == RELEASE_ADVERSE_CONFIDENCE_MULTIPLIER_BPS,
             "Adverse multiplier mismatch"
         );
-        require(deployed.router.maxPendingOrders() == 5, "Pending-order limit mismatch");
+        require(deployed.router.maxPendingOrders() == RELEASE_MAX_PENDING_ORDERS, "Pending-order limit mismatch");
         require(
             deployed.router.minOpenNotionalAssets() == RELEASE_MIN_OPEN_NOTIONAL_ASSETS, "Opening notional mismatch"
         );

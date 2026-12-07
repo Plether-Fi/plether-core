@@ -92,7 +92,7 @@ size quantum.
 | Parameter | Contract | Guard |
 |-----------|----------|-------|
 | `EngineRiskConfig` (`riskParams`, `executionFeeBps`, `frozenCloseSpreadBps`, `settlementBufferBps`, `minOpenSlippageToleranceBps`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
-| `EngineCalendarConfig` (`fadDayTimestamps`, `fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
+| `EngineCalendarConfig` (`fadRunwaySeconds`, `marketClosures`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `EngineFreshnessConfig` (`fadMaxStaleness`, `engineMarkStalenessLimit`) | `CfdEngineAdmin` -> `CfdEngine` | `onlyOwner`, 72-hour timelock |
 | `seniorRateBps` | `HousePool` | `onlyOwner`, 72-hour timelock |
 | `markStalenessLimit` | `HousePool` | `onlyOwner`, 72-hour timelock |
@@ -108,7 +108,7 @@ not advance these versions.
 
 The release-script `frozenCloseSpreadBps` default is `50` bps (0.50%). Both construction and timelocked updates reject zero and values above the `1,000` bps (10%) hard cap.
 
-`minOpenSlippageToleranceBps` defaults to `0` (disabled) and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. When nonzero, open/increase commits delegate to `OrderRecoverySidecar.validateOpenToleranceBand` to enforce that directional `targetPrice`, V3 financial `ExecutionBounds`, and planner initial-margin headroom (via `CfdOrderPolicyEvaluator.assessOrder`, or `CfdOrderPolicyEvaluator.validateOpenCommit` + notional/fee bounds on queued flips) hold across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]`, blocking tight-slippage, tight-bound, and 1-wei-margin free-option aborts inside that band.
+`minOpenSlippageToleranceBps` defaults to `0` (disabled) in the base `CfdEngine` constructor, is initialized to `5` bps (0.05%) in the release deployment scripts, and is governance-tunable up to `500` bps (5%) via `CfdEngineAdmin`. Open/increase commits always include global unexpired same-side pending open lots (`unexpiredOpenLots()`) and opposing pending close lots (`unexpiredCloseLots()`) in commit-time skew validation (at `commitPrice`, and at `highPrice` when the band is enabled), and record the commit-time skew cap (`openCommitMaxSkewAssets(orderId)`) so execution-time skew enforcement in `CfdOrderPolicyEvaluator.assessCommittedOrder` uses `min(commitMaxSkew, liveMaxSkew)` — preventing post-commit LP deposit settlement (`settleLpEpoch`) from loosening the skew cap for an already-committed open while still letting depth drops tighten it. When nonzero, open/increase commits run `OrderRecoverySidecar.validateOpenToleranceBand` after queueing and commitment-carry collection so `CfdOrderPolicyEvaluator.assessCommittedOrder` enforces directional `targetPrice`, V3 financial `ExecutionBounds` (including recorded commitment carry), and planner initial-margin headroom across `[floor(commitPrice * (10_000 - tol) / 10_000), min(CAP_PRICE, ceil(commitPrice * (10_000 + tol) / 10_000))]` — including the interior concave `fee + VPI` peak (plus a 3-atom rounding margin) whenever counter-skew produces `vpiAssets < 0` — blocking tight-slippage, tight-bound, carry-omission, negative-VPI interior-peak, stacked-skew, LP-depth-switch, and 1-wei-margin free-option aborts inside that band.
 
 The constructor `settlementBufferBps` default is `25` bps (0.25%). Timelocked updates accept the inclusive range
 `0..1,000` bps; zero disables the additional headroom without changing raw solvency or degraded-mode semantics.
@@ -370,7 +370,7 @@ These are the highest-value properties an auditor should expect to hold.
 | Trader claim liabilities are senior | Trader claim balance remains a senior claim on pool liquidity until serviced; keeper bounties are not pool liabilities |
 | Explicit terminal deficit | Signed terminal liabilities above physical assets and collectible terminal receivables are persisted on fresh reconcile and block LP entry |
 | Claimant allocation once | Unchanged repeated reconciliation cannot re-reserve already credited backing; a bounded payout debit retires unsupported pending value at the next mark-valid stable canonical preview/reconcile without treating marked receivables as withdrawal cash |
-| Senior restoration once | Coupon and loss precede pending recapitalization, ordinary positive revenue follows it, and pending revenue is last; pending recapitalization fills the existing Senior recovery gap before later revenue can fill the same gap |
+| Senior restoration once | Coupon and realized loss (excluding unrealized favorable price marks) precede pending recapitalization, ordinary and marked positive gains follow it, and pending revenue is last; pending recapitalization fills the realized Senior recovery gap before later or unrealized favorable marks can mask or fill the same gap |
 
 ### Position and engine accounting
 
@@ -752,9 +752,10 @@ Retryable failure leaves the same order `Pending`; users cannot cancel a queued 
 
 Admission projects only predecessors that have not expired, still match their pinned execution configuration
 (or use the internal unpinned marker), and have feasible fixed request bounds. Ignoring a predecessor in this
-projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. A full CLOSE
-may support a queued opposing OPEN, but its live `MUST_CLOSE_OPPOSING` preview cannot suppress invariant size,
-numeric-domain, or minimum new-position reserve-funding checks. Price-sensitive checks still use the ordinary
+projection does not release its collateral, bounty, or queue slot; terminal cleanup owns those changes. Opposing
+OPEN commits are rejected whenever a live opposing position exists (even if a full CLOSE is pending), preventing a
+tight-slippage close from gating a queued opposing open; same-side replacement opens still check invariant size,
+numeric-domain, and minimum new-position reserve-funding rules. Price-sensitive checks still use the ordinary
 fresh-mark policy; delayed execution can fail if a currently valid predecessor or market state later changes.
 
 Fresh OPEN preflight projects the same carry checkpoint and execution-bounty lock performed by commitment.
@@ -885,19 +886,15 @@ The protocol distinguishes two states around market closure:
 - `FAD window`: elevated margins and close-only risk policy while markets are still plausibly live,
 - `oracle frozen`: relaxed staleness and relaxed publish-ordering rules once feeds are genuinely offline.
 
-Governance overrides select UTC days. Each selected day keeps FAD active for its full UTC day, but adds frozen-oracle
-policy only from UTC midnight until that day's 17:00 New York boundary (exclusive), following US daylight-saving
-transitions. Recurring weekend freezing still applies, so a Friday override remains frozen through the weekend.
-Adjacent override days each use their own cutoff: outside recurring weekend freezing, the oracle unfreezes at each
-day's boundary and freezes again at the next overridden UTC midnight. Tomorrow's override and the configured runway
-extend FAD only.
-
-Governance can also configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
+Governance can configure up to 64 scheduled closures as sorted, non-overlapping Unix timestamp intervals
 `[startTime, endTime)`. The engine freezes pricing at the start and resumes live pricing at the end unless a
-weekend, day override, or another scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
+recurring weekend or another touching scheduled closure is active. FAD starts `fadRunwaySeconds` before each closure
 and stays active for 5 minutes after it ends. Fresh-price and publish-ordering requirements resume at reopening
-even while FAD remains active. Closures use the same timelocked replacement and configuration version as day
-overrides. Configure them from the basket feeds' published schedule. An absent or stale update does not start a freeze.
+even while FAD remains active. Configure closures from the basket feeds' published schedule; an absent or stale update
+does not start a freeze. `CfdEngineAdmin` decouples calendar and freshness safety via two hard invariants: no contiguous
+frozen window (touching closures merged with recurring weekends) may exceed `MAX_FROZEN_WINDOW` (4 days), and
+`fadMaxStaleness` must be at least `MIN_FAD_MAX_STALENESS` (5 days, default 5 days), guaranteeing at least 24 hours of
+pre-freeze mark headroom across any valid schedule (including Good Friday through Easter Monday).
 
 LP actions intentionally stay live across that split:
 
@@ -967,8 +964,9 @@ Security consequences:
   and oracle-frozen policy.
 
 Ordinary LP entry remains asynchronous: assets are funded into request escrow, a complete pending Junior deposit is
-cancellable before maturity, and an accepted Senior deposit is a firm commitment. Senior refunds require epoch
-rejection, projected terminal wipe, Senior impairment, a Pool entry pause, or an explicit LP settlement hold. Shares are
+cancellable before maturity, and an accepted Senior deposit is a firm commitment. Refunds for matured Junior or
+committed Senior deposits require epoch rejection, projected terminal wipe, Senior impairment, a Pool entry pause,
+Engine degraded mode, or (for Senior) an explicit LP settlement hold. Shares are
 minted only after synchronized `HousePool` settlement fixes the batch price. ERC-4626 `deposit` and `mint` only claim
 already activated shares. The one-hour cooldown is timestamped at that successful activation, not at claim. A claim is
 therefore an administrative transfer that propagates the source activation timestamp with
@@ -1095,8 +1093,9 @@ The perps system uses LP-capital carry instead of a side-to-side rate mechanism.
   then apply the full incoming credit. The credit can fund retained arrears at a later checkpoint, including at the same
   timestamp; it is not collected or waived in this call. Claim liquidity checks run after collection, and any failure
   rolls back the collection and credit
-- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close applies its execution
-  bounds to carry and records carry in the receipt when the close executes.
+- a self-trigger releases the trader's reserved bounty without a carry debit. The linked close collects carry and
+  records it in the receipt when the close executes. Execution-time carry is not checked against the close limits, so
+  carry cannot block a take-profit/stop-loss close.
 - realization points: open, close, liquidation, add margin, and owner clearinghouse
   `deposit` / `depositMargin` / withdraw paths. Exposure/rate changes checkpoint the old interval; Engine-owned
   claim and recapitalization hooks retain their index checkpoints. Margin and pool changes do not change the carry
@@ -1695,6 +1694,14 @@ indexer bindings. The deployment scripts do not migrate old protection or order-
   price until `updateMarkPrice()` is called. Execution always validates fresh signed Pyth data and current risk
   independently; the protocol accepts this commit-time staleness tradeoff so order submission stays cheap,
   low-latency, and open to everyone rather than gated on paid Pyth feed subscription access.
+- **Execution-time VPI uses live pool depth rather than commit-time depth (LP-redemption repricing residual).**
+  While `HousePool` reserves pending-open capacity for solvency and skew limits through each order's deadline (PR #157)
+  and the LP keeper processes pending orders ahead of epoch settlement (PR #156), an LP redemption can still withdraw
+  unreserved excess pool cash before an open executes. Because VPI scales inversely with live economic depth, a trader
+  holding a large matured Junior redemption who beats the order keeper during the brief unsettled top-of-hour window
+  could raise VPI enough to fail a razor-thin-margin open (`INSUFFICIENT_INITIAL_MARGIN`) for the execution bounty.
+  The protocol accepts this narrow, capital-intensive residual rather than decoupling VPI pricing depth from live pool
+  solvency depth across the planner and engine.
 
 ## Emergency Procedures
 

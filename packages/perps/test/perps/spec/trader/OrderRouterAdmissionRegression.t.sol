@@ -76,15 +76,19 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         assertEq(router.accountHeadOrderId(BOUNTY_TRADER), closeId);
     }
 
-    function test_RecordedCarryWithSufficientCloseHeadroomPreservesQueuedFlip() public {
+    function test_RecordedCarryWithSufficientCloseHeadroomStillRejectsQueuedFlipUntilCloseExecutes() public {
         (OrderV3Types.OrderRequest memory request, uint256 carry, uint256 fee) = _closeWithCarry();
         // Leave headroom for the small carry accrued while obtaining a later execution publication.
         request.bounds.maxActionChargeAssets = carry + fee + 1e6;
         vm.prank(BOUNTY_TRADER);
         uint64 closeId = router.commitOrder(request);
         assertEq(router.lifecycleBook().pendingIntent(closeId).commitment.carryCollectedAssets, carry);
-        uint64 openId = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6);
+        _rejectOpen(
+            _bountyRequest(CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6),
+            CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
+        );
         _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+        uint64 openId = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6);
         _bountyExecute(openId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         (uint256 size,,,, CfdTypes.Side side,,) = engine.positions(BOUNTY_TRADER);
         assertEq(size, BOUNTY_SIZE);
@@ -207,7 +211,7 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
     function test_NotionalAndFeeCeilingsCannotHideImpossibleReplacementMinimum() public {
         _position(CfdTypes.Side.SHORT);
         _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.SHORT, true, BOUNTY_SIZE, 0);
-        OrderV3Types.OrderRequest memory request = _bountyRequest(CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6);
+        OrderV3Types.OrderRequest memory request = _bountyRequest(CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 1000e6);
         request.bounds.maxExecutionNotionalAssets = 999e6;
         _rejectOpen(request, CfdEnginePlanTypes.OpenRevertCode.POSITION_TOO_SMALL);
         request.bounds.maxExecutionNotionalAssets = type(uint256).max;
@@ -220,7 +224,7 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         _position(CfdTypes.Side.SHORT);
         _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.SHORT, true, BOUNTY_SIZE, 0);
         _rejectOpen(
-            _bountyRequest(CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1e6),
+            _bountyRequest(CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 1e6),
             CfdEnginePlanTypes.OpenRevertCode.LIQUIDATION_RESERVE_UNFUNDED
         );
     }
@@ -257,7 +261,7 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         vm.warp(block.timestamp + pletherOracle.orderExecutionStalenessLimit() + 1);
         _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
         OrderV3Types.OrderRequest memory request =
-            _bountyRequest(CfdTypes.Side.SHORT, false, CfdTypes.SIZE_QUANTUM, 1000e6);
+            _bountyRequest(CfdTypes.Side.LONG, false, CfdTypes.SIZE_QUANTUM, 1000e6);
         _rejectOpen(request, CfdEnginePlanTypes.OpenRevertCode.POSITION_TOO_SMALL);
     }
 
@@ -265,7 +269,7 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         _position(CfdTypes.Side.LONG);
         _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
         _rejectOpen(
-            _bountyRequest(CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 0),
+            _bountyRequest(CfdTypes.Side.LONG, false, BOUNTY_SIZE, 0),
             CfdEnginePlanTypes.OpenRevertCode.LIQUIDATION_RESERVE_UNFUNDED
         );
     }
@@ -275,12 +279,12 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
         uint256 size = (uint256(int256(type(int112).max)) + 1) * CfdTypes.SIZE_QUANTUM;
         _rejectOpen(
-            _bountyRequest(CfdTypes.Side.SHORT, false, size, 1000e6),
+            _bountyRequest(CfdTypes.Side.LONG, false, size, 1000e6),
             CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED
         );
     }
 
-    function test_ValidQueuedFlipsExecuteInBothDirectionsWithFreshAndStaleMarks() public {
+    function test_QueuedOpposingFlipsRejectedInBothDirectionsWithFreshAndStaleMarks() public {
         for (uint256 direction; direction < 2; ++direction) {
             for (uint256 stale; stale < 2; ++stale) {
                 uint256 saved = vm.snapshotState();
@@ -290,8 +294,12 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
                     vm.warp(block.timestamp + pletherOracle.orderExecutionStalenessLimit() + 1);
                 }
                 uint64 closeId = _bountyCommit(BOUNTY_TRADER, side, true, BOUNTY_SIZE, 0);
-                uint64 openId = _bountyCommit(BOUNTY_TRADER, _opposite(side), false, BOUNTY_SIZE, 1000e6);
+                _rejectOpen(
+                    _bountyRequest(_opposite(side), false, BOUNTY_SIZE, 1000e6),
+                    CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
+                );
                 _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+                uint64 openId = _bountyCommit(BOUNTY_TRADER, _opposite(side), false, BOUNTY_SIZE, 1000e6);
                 _bountyExecute(openId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
                 (uint256 size,,,, CfdTypes.Side liveSide,,) = engine.positions(BOUNTY_TRADER);
                 assertEq(size, BOUNTY_SIZE);
@@ -302,11 +310,15 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         }
     }
 
-    function test_StackedPartialClosesPermitAValidReplacement() public {
+    function test_StackedPartialClosesPermitSameSideReplacementAndRejectOpposingFlip() public {
         _position(CfdTypes.Side.LONG);
         uint64 first = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE / 2, 0);
         uint64 second = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE / 2, 0);
-        uint64 opening = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 1000e6);
+        _rejectOpen(
+            _bountyRequest(CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 1000e6),
+            CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
+        );
+        uint64 opening = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6);
         _bountyExecute(first, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         _bountyExecute(second, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         _bountyExecute(opening, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
@@ -318,7 +330,7 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         uint64 closeId = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, true, BOUNTY_SIZE, 0);
         bytes[] memory data = _mockPythUpdateData(BOUNTY_PRICE);
         vm.warp(router.lifecycleBook().orderTiming(closeId).executionDeadline);
-        uint64 id = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.SHORT, false, BOUNTY_SIZE, 1000e6);
+        uint64 id = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.LONG, false, BOUNTY_SIZE, 1000e6);
         // Retain the first authored historical tick and execute at equality rather than after expiry.
         vm.roll(block.number + 1);
         OrderV3Types.ExecutionResult memory result = router.executeOrder(closeId, data);
@@ -366,13 +378,13 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
         _bountyExecute(id, CAP_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
     }
 
-    function test_QueuedFlipRejectsUnderfundedPositiveVpiAtCommit() public {
+    function test_QueuedFlipRejectedBeforeCloseAndPostClosePositiveVpiValidated() public {
         CfdTypes.RiskParams memory params = _riskParams();
         params.vpiFactor = 0.05e18;
         _setRiskParams(params);
         _mark(BOUNTY_PRICE);
 
-        // Build existing SHORT skew so the queued flip into SHORT incurs a material positive VPI charge.
+        // Build existing SHORT skew so the post-close SHORT open incurs a material positive VPI charge.
         _fundTrader(BOUNTY_OTHER, 100_000e6);
         _open(BOUNTY_OTHER, CfdTypes.Side.SHORT, 200_000e18, 50_000e6, BOUNTY_PRICE);
         _fundTrader(BOUNTY_TRADER, 50_000e6);
@@ -389,16 +401,24 @@ contract OrderRouterAdmissionRegressionTest is SourceBoundBountyFixture {
             reserve = params.minBountyAssets;
         }
         uint256 imr = (notional * params.initMarginBps) / 10_000;
-        // Margin covers IMR + reserve + fee (+1), but not the positive VPI charge on the post-close SHORT flip.
         uint256 zeroVpiMargin = imr + reserve + fee + 1;
+
+        // Opposing open cannot queue behind a pending close even when funded for positive VPI.
+        _rejectOpen(
+            _bountyRequest(CfdTypes.Side.SHORT, false, flipSize, zeroVpiMargin + 5000e6),
+            CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING
+        );
+
+        _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+
+        // Once flat, margin covering IMR + reserve + fee (+1) without positive VPI is rejected at commit.
         _rejectOpen(
             _bountyRequest(CfdTypes.Side.SHORT, false, flipSize, zeroVpiMargin),
             CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN
         );
 
-        // Funding the positive VPI charge allows both commit and full flip execution.
+        // Funding the positive VPI charge allows both commit and execution.
         uint64 flipId = _bountyCommit(BOUNTY_TRADER, CfdTypes.Side.SHORT, false, flipSize, zeroVpiMargin + 5000e6);
-        _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         _bountyExecute(flipId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
         (uint256 liveSize,,,, CfdTypes.Side liveSide,,) = engine.positions(BOUNTY_TRADER);
         assertEq(liveSize, flipSize);

@@ -834,7 +834,6 @@ contract PerpAccountingHandler is Test {
             return err.length == 4
                 && (selector == ICfdEngineTypes.CfdEngine__WithdrawBlockedByOpenPosition.selector
                     || selector == ICfdEngineTypes.CfdEngine__MarkPriceStale.selector
-                    || selector == ICfdEngineTypes.CfdEngine__DegradedMode.selector
                     || selector == IMarginClearinghouse.MarginClearinghouse__InsufficientFreeEquity.selector);
         }
         if (domain == RejectionDomain.Commit) {

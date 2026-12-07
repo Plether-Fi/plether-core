@@ -15,6 +15,14 @@ interface IHousePoolPauseView {
 
     function paused() external view returns (bool);
 
+    function ENGINE() external view returns (address);
+
+}
+
+interface ICfdEngineDegradedView {
+
+    function degradedMode() external view returns (bool);
+
 }
 
 interface IHousePoolMaintenanceFeeAdminView {
@@ -886,8 +894,10 @@ contract TrancheVault is ERC4626, IAsyncTrancheVaultClaimableRedeem {
         }
         if (
             (IS_SENIOR || currentLpEpoch() >= requestId) && !queueState.rejected
-                && !IHousePoolPauseView(address(POOL)).paused() && (!IS_SENIOR || !POOL.lpEpochSettlementPaused())
-                && !_projectedTerminalWipe() && !POOL.isSeniorImpairedAfterPendingDepositReconcile()
+                && !IHousePoolPauseView(address(POOL)).paused()
+                && !ICfdEngineDegradedView(IHousePoolPauseView(address(POOL)).ENGINE()).degradedMode()
+                && (!IS_SENIOR || !POOL.lpEpochSettlementPaused()) && !_projectedTerminalWipe()
+                && !POOL.isSeniorImpairedAfterPendingDepositReconcile()
         ) {
             if (IS_SENIOR) {
                 revert TrancheVault__SeniorDepositCommitted();

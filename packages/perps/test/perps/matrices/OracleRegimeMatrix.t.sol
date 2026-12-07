@@ -92,7 +92,11 @@ contract OracleRegimeMatrixTest is BasePerpTest {
             assertTrue(engine.degradedMode());
             settlementToken.mint(address(pool), cash);
         }
-        uint256 liquidationTime = regime == 0 ? BEFORE_FAD - 1 hours : regime == 1 ? BEFORE_FAD + 1 : BEFORE_FAD + 601;
+        // Frozen freshness boundaries use Saturday so subtracting the 5-day fadMaxStaleness lands on a live weekday
+        // rather than wrapping back into the prior weekend freeze.
+        uint256 liquidationTime = regime == 0
+            ? BEFORE_FAD - 1 hours
+            : regime == 1 ? BEFORE_FAD + 1 : boundary == 0 ? BEFORE_FAD + 601 : BEFORE_FAD + 1 days;
         vm.warp(liquidationTime);
         uint256 ageLimit = regime == 2 ? engine.fadMaxStaleness() : pletherOracle.liquidationStalenessLimit();
         uint256 age = boundary == 0 ? 0 : ageLimit + boundary - 2;

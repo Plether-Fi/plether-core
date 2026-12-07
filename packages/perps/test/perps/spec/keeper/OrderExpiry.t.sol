@@ -91,7 +91,7 @@ contract StaleOrderExpiryTest is BasePerpTest {
             _fundTrader(trader, 10_000 * 1e6);
             for (uint256 orderIndex = 0; orderIndex < ordersPerTrader; orderIndex++) {
                 vm.prank(trader);
-                router.commitOrder(CfdTypes.Side.LONG, 10_000 * 1e18, 1000 * 1e6, 1e8, false);
+                router.commitOrder(CfdTypes.Side.LONG, 4000 * 1e18, 1000 * 1e6, 1e8, false);
             }
         }
 

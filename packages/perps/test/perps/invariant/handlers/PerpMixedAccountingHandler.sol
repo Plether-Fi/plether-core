@@ -48,6 +48,7 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
     HistoricalTick internal latestAuthoredTick;
     mapping(uint64 => HistoricalTick) internal historicalOrderTicks;
     uint256 public currentMarkTime;
+    uint256 public lastPoolReconcilePublishTime;
     bool internal hasAcceptedMark;
 
     struct Trader {
@@ -272,6 +273,7 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
         seedOwner = owner_;
         expectedCouponTime = vm.getBlockTimestamp();
         currentMarkTime = vm.getBlockTimestamp();
+        lastPoolReconcilePublishTime = router.pletherOracle().lastPoolReconcilePublishTime();
         latestAuthoredTick = HistoricalTick({
             componentPrice: 1e8, publishTime: vm.getBlockTimestamp(), previousPublishTime: 0, available: true
         });
@@ -575,6 +577,7 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
         _modelJuniorRedemptions();
         _modelJuniorDeposits();
         router.settleLpEpoch{value: 1}(data);
+        _advancePoolReconcileFloor(latestAuthoredTick.publishTime);
         currentMarkTime = vm.getBlockTimestamp();
         hasAcceptedMark = true;
         carry.changeDepthWithoutCheckpoint(_depth());
@@ -1826,14 +1829,48 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
                 continue;
             }
             uint256 committedAt = orders.order(id).commitTime;
+            uint256 minPublishTime = committedAt + 1;
+            if (lastPoolReconcilePublishTime != 0 && lastPoolReconcilePublishTime >= minPublishTime) {
+                minPublishTime = lastPoolReconcilePublishTime + 1;
+            }
             if (
-                latestAuthoredTick.publishTime > committedAt && latestAuthoredTick.publishTime <= committedAt + 15
-                    && latestAuthoredTick.previousPublishTime <= committedAt
+                latestAuthoredTick.publishTime >= minPublishTime && latestAuthoredTick.publishTime <= committedAt + 15
+                    && latestAuthoredTick.previousPublishTime < minPublishTime
             ) {
                 historicalOrderTicks[id] = latestAuthoredTick;
             }
         }
         return _tickPayload(latestAuthoredTick);
+    }
+
+    function _advancePoolReconcileFloor(
+        uint256 publishTime
+    ) internal {
+        if (publishTime > lastPoolReconcilePublishTime) {
+            lastPoolReconcilePublishTime = publishTime;
+        }
+        uint64[] memory ids = orders.liveIds();
+        for (uint256 j; j < ids.length; ++j) {
+            uint64 id = ids[j];
+            uint256 committedAt = orders.order(id).commitTime;
+            uint256 minPublishTime = committedAt + 1;
+            if (lastPoolReconcilePublishTime != 0 && lastPoolReconcilePublishTime >= minPublishTime) {
+                minPublishTime = lastPoolReconcilePublishTime + 1;
+            }
+            HistoricalTick memory existing = historicalOrderTicks[id];
+            if (existing.available && existing.publishTime >= minPublishTime) {
+                continue;
+            }
+            if (
+                latestAuthoredTick.available && latestAuthoredTick.publishTime >= minPublishTime
+                    && latestAuthoredTick.publishTime <= committedAt + 15
+                    && latestAuthoredTick.previousPublishTime < minPublishTime
+            ) {
+                historicalOrderTicks[id] = latestAuthoredTick;
+            } else {
+                delete historicalOrderTicks[id];
+            }
+        }
     }
 
     function _historicalOrderTick(
@@ -3544,6 +3581,11 @@ contract PerpMixedAccountingHandler is RecordedOrderReceipts {
             assertEq(engine.lastMarkPrice(), currentPrice, "mixed input-derived cached mark");
             assertEq(engine.lastMarkTime(), currentMarkTime, "mixed input-derived cached mark time");
         }
+        assertEq(
+            router.pletherOracle().lastPoolReconcilePublishTime(),
+            lastPoolReconcilePublishTime,
+            "mixed input-derived pool reconcile floor"
+        );
         assertEq(carry.poolDepth(), _depth(), "independent gross assets match complete pool ledger");
         assertEq(carry.totalClaims(), expectedClaims, "independent carry claims match complete claim ledger");
         assertEq(carry.totalPositiveVpi(), _positiveVpiAccrued(), "independent accrued positive VPI ledger");

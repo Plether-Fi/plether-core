@@ -115,17 +115,20 @@ def run(env, output):
     # Signed payloads and timestamps are public and allow the exact parse to be replayed.
     (output / 'pyth-fixture.json').write_text(json.dumps(values, indent=2) + '\n')
 
-    base = ['forge', 'test', '--offline', '--threads', '4', '-vvv']
+    base = ['forge', 'test', '--offline', '-vvv']
     lanes = [
         ('current-perps', ROOT, ['fork/' + name for name in ROOT_FORKS],
-         ['--match-path', 'test/fork/*', '--match-contract',
-          '^(Perps.*ForkTest|OracleSynchronizationForkTest|LiveBasketWatermarkForkTest)$']),
+         ['--threads', '4', '--match-path', 'test/fork/*', '--match-contract',
+          '^(Perps.*ForkTest|OracleSynchronizationForkTest|LiveBasketWatermarkForkTest)$',
+          '--no-match-contract', '^PerpsArbitrumOneForkTest$']),
+        ('arbitrum-one', ROOT, ['fork/PerpsArbitrumOneFork.t.sol'],
+         ['--threads', '1', '--match-contract', '^PerpsArbitrumOneForkTest$']),
         ('oracle-isolated', ROOT, ['fork/OracleSynchronizationGasFork.t.sol'],
-         ['--isolate', '--match-contract', '^OracleSynchronizationGasForkTest$']),
+         ['--threads', '4', '--isolate', '--match-contract', '^OracleSynchronizationGasForkTest$']),
         ('real-pyth', ROOT, ['fork/PythRealUpdateFork.t.sol'],
-         ['--match-contract', '^PythRealUpdateForkTest$']),
+         ['--threads', '4', '--match-contract', '^PythRealUpdateForkTest$']),
         ('paymaster', ROOT / 'packages/perps-aa', ['PletherVerifyingPaymasterFork.t.sol'],
-         ['--match-path', 'test/*Fork.t.sol']),
+         ['--threads', '4', '--match-path', 'test/*Fork.t.sol']),
     ]
     package_forks = subprocess.check_output(
         ['python3', 'scripts/perps-test-inventory.py', '--lane', 'fork', '--format', 'paths'],
@@ -134,7 +137,7 @@ def run(env, output):
         raise ValueError('No package fork entrypoints discovered')
     for path in package_forks:
         lanes.append(('package-' + Path(path).stem, ROOT / 'packages/perps', [path],
-                      ['--match-path', 'test/' + path]))
+                      ['--threads', '4', '--match-path', 'test/' + path]))
     for _, project, expected, _ in lanes:
         for path in expected:
             if not (project / 'test' / path).is_file():

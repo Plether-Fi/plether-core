@@ -1860,13 +1860,7 @@ contract SettlementMonitorLensTest is SettlementMonitorLensTestFixture {
         address planner = address(engine.planner());
         vm.mockCall(
             planner,
-            abi.encodeWithSelector(
-                bytes4(keccak256("marketCalendarStatus(uint256,bool,bool,uint256)")),
-                uint256(0),
-                true,
-                false,
-                uint256(0)
-            ),
+            abi.encodeWithSelector(bytes4(keccak256("marketCalendarStatus(uint256)")), uint256(172_800)),
             abi.encode(false, false)
         );
 

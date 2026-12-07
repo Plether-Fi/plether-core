@@ -57,21 +57,67 @@ transaction evidence unset and must not be marked deployed or active.
 
 ## Scripts and artifacts
 
-| Purpose | Repository-root path |
-| --- | --- |
-| Deploy and wire an inactive stack | `script/DeployPerpsArbitrumSepolia.s.sol` |
-| Set guardian, seed, optionally activate and fund test users | `script/BootstrapPerpsArbitrumSepolia.s.sol` |
-| Read-only deployed/seeded/active verification | `script/VerifyPerpsArbitrumSepolia.s.sol` |
-| Preflight and deployment simulation without broadcast | `scripts/prepare-perps-arbitrum-sepolia-release.sh` |
-| Environment template | `.env.arbitrum-sepolia-perps.example` |
-| Full-stack manifest template | `deployments/arbitrum-sepolia-perps.template.json` |
-| Consumer ABI and build-evidence export | `scripts/export-perps-release.py` |
-| Order pass followed by one bounded LP settlement pass | `scripts/settle-lp-epoch.sh` |
+| Purpose | Arbitrum Sepolia path | Arbitrum One mainnet path |
+| --- | --- | --- |
+| Deploy and wire an inactive stack | `script/DeployPerpsArbitrumSepolia.s.sol` | `script/DeployPerpsArbitrumOne.s.sol` |
+| Set guardian, seed, optionally activate / hand off ownership | `script/BootstrapPerpsArbitrumSepolia.s.sol` | `script/BootstrapPerpsArbitrumOne.s.sol` |
+| Read-only phase verification | `script/VerifyPerpsArbitrumSepolia.s.sol` | `script/VerifyPerpsArbitrumOne.s.sol` |
+| Preflight and deployment simulation without broadcast | `scripts/prepare-perps-arbitrum-sepolia-release.sh` | `scripts/prepare-perps-arbitrum-one-release.sh` |
+| Environment template | `.env.arbitrum-sepolia-perps.example` | `.env.arbitrum-one-perps.example` |
+| Full-stack manifest template | `deployments/arbitrum-sepolia-perps.template.json` | `deployments/arbitrum-one-perps.template.json` |
+| Consumer ABI and build-evidence export | `scripts/export-perps-release.py` | `scripts/export-perps-release.py --network arbitrum-one` |
+| Order pass followed by one bounded LP settlement pass | `scripts/settle-lp-epoch.sh` | `scripts/settle-lp-epoch.sh` |
 
-The full-stack manifest includes 31 contracts, including constructor-created children. Save the exact source commit,
+The full-stack manifest includes 31 contracts on Arbitrum Sepolia (including `MockUSDG`) and 30 deployed Plether contracts plus external canonical Paxos USDG on Arbitrum One, including constructor-created children. Save the exact source commit,
 compiler settings, deployment block, transaction receipts, addresses, runtime hashes, creation inputs, and active
 execution-config hash. The standalone verifier checks the deployment graph and release state; it does not replace
 comparison of every deployed bytecode artifact with the release build.
+
+## Arbitrum One mainnet release
+
+The Arbitrum One release (`chainId: 42161`) pins canonical Paxos Global Dollar (`USDG`) at
+`0x004B506865409877C9fA29bfb1ebA929984B9bbC` (6 decimals, `"Global Dollar"`, `"USDG"`, EIP-3009
+`receiveWithAuthorization` supported) and canonical Arbitrum One Pyth at `0xff1a0f4744e8582DF1aE09D5611b887B6a12925C`.
+No mock token is deployed and there is no minting or test-user funding path.
+
+Key production differences from the Arbitrum Sepolia workflow:
+
+1. **Separate deployment-time treasury**: `DeployPerpsArbitrumOne` requires `PERPS_TREASURY` (nonzero and distinct from
+   the deployer EOA) and calls `CfdEngine.setProtocolTreasury(PERPS_TREASURY)` before deploying `JuniorVault` so
+   `JuniorVault.maintenanceFeeRecipient()` snapshots the production treasury rather than the deployer.
+2. **Real USDG seeding**: The deployer must hold at least `2_000_000` raw USDG (`2 USDG`) before preflight and
+   bootstrap. `BootstrapPerpsArbitrumOne` verifies the balance and uses `SafeERC20.forceApprove` to fund the `1 USDG`
+   Junior and `1 USDG` Senior permanent seeds.
+3. **Six-contract `Ownable2Step` multisig handoff**: Setting `TRANSFER_OWNERSHIP=true` in `BootstrapPerpsArbitrumOne`
+   (with `PERPS_OWNER` set to the production Safe multisig, distinct from `PERPS_DEPLOYER`) proposes ownership transfer
+   on all six ownable contracts: `MarginClearinghouse`, `CfdEngine`, `CfdEngineAdmin`, `HousePool`, `OrderRouterAdmin`,
+   and `EmergencyPauseCoordinator`. The Safe must then execute `acceptOwnership()` on all six contracts.
+4. **Four verification phases**: `VerifyPerpsArbitrumOne` enforces `VERIFY_PHASE` in
+   `deployed | seeded | handoff_pending | active`. `active` requires all six `Ownable2Step` contracts to have
+   `owner() == PERPS_OWNER` and `pendingOwner() == address(0)` alongside active, unpaused trading.
+
+Run preflight, deploy, bootstrap, Safe acceptance, and verification from the repository root:
+
+```bash
+PERPS_RELEASE_ENV_FILE=.env.arbitrum-one-perps \
+  scripts/prepare-perps-arbitrum-one-release.sh
+
+set -a && source .env.arbitrum-one-perps && set +a
+forge script script/DeployPerpsArbitrumOne.s.sol:DeployPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=deployed forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# Configure guardian and permanent 1 USDG Junior/Senior seeds (ACTIVATE_TRADING=false, TRANSFER_OWNERSHIP=false)
+forge script script/BootstrapPerpsArbitrumOne.s.sol:BootstrapPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=seeded forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# Activate trading (with PYTH_UPDATE_DATA) and initiate Ownable2Step handoff to PERPS_OWNER
+ACTIVATE_TRADING=true TRANSFER_OWNERSHIP=true \
+  forge script script/BootstrapPerpsArbitrumOne.s.sol:BootstrapPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL" --broadcast
+VERIFY_PHASE=handoff_pending forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+
+# After the PERPS_OWNER Safe executes acceptOwnership() on all 6 ownable contracts:
+VERIFY_PHASE=active forge script script/VerifyPerpsArbitrumOne.s.sol:VerifyPerpsArbitrumOne --rpc-url "$ARB_ONE_RPC_URL"
+```
 
 ## Deployment graph and ordering
 
@@ -106,7 +152,7 @@ Do not insert a nonce-consuming transaction into this sequence. The Router valid
 checks the actual Router address against the prediction. If the sequence breaks, recompute the prediction and deploy
 new dependencies; their immutable bindings cannot be repaired.
 
-The release wrappers initialize the Engine's `25`-bps minimum open slippage tolerance band and `10`-minute FAD runway,
+The release wrappers initialize the Engine's `5`-bps minimum open slippage tolerance band and `10`-minute FAD runway,
 HousePool's `$40M/80%` Senior limits, the Oracle's `25`-bps max basket confidence ratio, `2,500`-bps adverse
 multiplier, and `2`-second minimum settlement delay, and the Router's `$1,000` opening minimum, `30`-second execution window, and `0.25 USDG` maximum open and
 protection-trigger bounties. Later configuration changes use the applicable 72-hour governance paths.
@@ -131,9 +177,10 @@ CfdClosePreview is a separate stateless contract, not the policy evaluator or a 
 
 HousePool deliberately has no getter for its immutable redemption-math sidecar. Preserve its constructor input and
 creation evidence. Bootstrap's supplied-sidecar check proves code and
-`implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v2")`, not the Pool's hidden binding.
-The v2 sidecar also supplies the pure reconciliation planner and pending-claimant caps. Deploy it with the matching
-HousePool revision; the Pool rejects a v1 redemption-only implementation.
+`implementationId() == keccak256("Plether.HousePoolRedemptionMathSidecar.v3")`, not the Pool's hidden binding.
+The v3 sidecar supplies the pure reconciliation planner (excluding unrealized positive price marks from pre-recap
+loss recognition) and pending-claimant caps. Deploy it with the matching HousePool revision; the Pool rejects v1
+and v2 implementations.
 
 ## Initial release parameters
 
@@ -169,7 +216,7 @@ six decimals; basis points use `10,000 = 100%`.
 | `protocolShareBps` | `0` (protocol liquidation fee disabled; remaining 50% goes to LPs) |
 | `executionFeeBps` | `4` |
 | `settlementBufferBps` | `25` (0.25% of maximum directional liability) |
-| `minOpenSlippageToleranceBps` | `25` (0.25% symmetric commit-time open/increase tolerance band; release-Engine constructor initialization) |
+| `minOpenSlippageToleranceBps` | `5` (0.05% symmetric commit-time open/increase tolerance band; release-Engine constructor initialization) |
 | `positionSizeQuantum` | `1e20` raw units (100 synthetic tokens) |
 | `fadRunwaySeconds` | `10 minutes` (release-Engine constructor initialization; recurring weekend FAD shoulders are `10m` pre-close / `5m` post-open) |
 | `basketMaxConfidenceRatioBps` | `25` (0.25% max aggregate basket confidence ratio; release-Oracle constructor initialization) |
@@ -177,7 +224,7 @@ six decimals; basis points use `10,000 = 100%`.
 | `adverseConfidenceMultiplierBps` | `2_500` (release-oracle constructor initialization) |
 | `minOpenNotionalAssets` | `1_000e6` (release-Router constructor initialization) |
 | `maxExecutionWindowSeconds` | `30` seconds (release-Router constructor initialization) |
-| `maxPendingOrders` | `5` |
+| `maxPendingOrders` | `2` (release-Router constructor initialization) |
 | `maxOpenOrderExecutionBountyAssets` | `250_000` (`0.25 USDG`; `min = 0.01 USDG`, `1 bps`; release-Router constructor initialization) |
 | Close execution bounty | Always zero; no configuration field or getter |
 | `positionProtectionTriggerBountyAssets` | `250_000` (`0.25 USDG`; release-Router constructor initialization) |
@@ -202,16 +249,16 @@ Read [Accounting specification](ACCOUNTING_SPEC.md) for fee, reserve, margin, an
 
 The script pins Pyth to `0x0B73614636C855Bf23F342F307FB981A3e47f42B` and configures EUR/USD and GBP/USD directly,
 plus inverted USD/JPY, USD/CAD, USD/SEK, and USD/CHF feeds. Feed IDs, quantities, and base prices are in the deploy
-script. The Engine calendar combines the 17:00 New York FX weekend schedule, day overrides, and scheduled closures.
+script. The Engine calendar combines the 17:00 New York FX weekend schedule and scheduled closures.
 Integrations should use the Engine's canonical calendar status.
 
 For a scheduled provider closure, verify the configured basket feeds' hours and submit the exact UTC start and end
-through `CfdEngineAdmin.proposeCalendarConfig`. The proposal replaces the complete day override and closure lists.
-Supply the other entries that should remain active and remove any day overrides that were approximating the same
-closure. Finalize after the 72-hour timelock and before the closure's FAD runway. Confirm the active intervals
+through `CfdEngineAdmin.proposeCalendarConfig`. The proposal replaces the complete closure list; supply any other
+entries that should remain active. `CfdEngineAdmin` caps every contiguous frozen span (including overlapping or touching
+weekends) at `4 days` and enforces `fadMaxStaleness >= 5 days` (default `5 days`).
+Finalize after the 72-hour timelock and before the closure's FAD runway. Confirm the active intervals
 using `marketClosureCount()` and `marketClosures(index)`. Install a fresh mark before the closure starts.
-Use the release ABI when encoding calendar proposals or decoding their events, since the configuration tuple
-includes the closure array.
+Use the release ABI when encoding calendar proposals or decoding their events.
 
 ## Preflight and deploy
 

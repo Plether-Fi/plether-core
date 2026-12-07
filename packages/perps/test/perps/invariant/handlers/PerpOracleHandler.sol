@@ -164,12 +164,13 @@ contract PerpOracleHandler is Test {
     function configureFadDayTomorrow(
         uint256 runwayFuzz
     ) external {
-        uint256[] memory timestamps = new uint256[](1);
-        timestamps[0] = ((block.timestamp / 86_400) + 1) * 86_400;
+        uint64 dayStart = uint64(((block.timestamp / 86_400) + 1) * 86_400);
 
         vm.startPrank(owner);
         ICfdEngineAdminHost.EngineCalendarConfig memory config;
-        config.fadDayTimestamps = timestamps;
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](1);
+        config.marketClosures[0] =
+            ICfdEngineAdminHost.MarketClosure({startTime: dayStart, endTime: dayStart + 21 hours});
         config.fadRunwaySeconds = bound(runwayFuzz, 0, 24 hours);
         engineAdmin.proposeCalendarConfig(config);
         vm.warp(block.timestamp + 7 days);
@@ -179,11 +180,11 @@ contract PerpOracleHandler is Test {
 
     function configureHolidayOverrides() external {
         ICfdEngineAdminHost.EngineCalendarConfig memory config;
-        config.fadDayTimestamps = new uint256[](4);
-        config.fadDayTimestamps[0] = 1_784_678_400; // Wednesday 2026-07-22
-        config.fadDayTimestamps[1] = 1_784_764_800; // Thursday 2026-07-23
-        config.fadDayTimestamps[2] = 1_768_348_800; // Wednesday 2026-01-14
-        config.fadDayTimestamps[3] = 1_768_435_200; // Thursday 2026-01-15
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](4);
+        config.marketClosures[0] = ICfdEngineAdminHost.MarketClosure({startTime: 1_768_348_800, endTime: 1_768_428_000}); // Wed 2026-01-14
+        config.marketClosures[1] = ICfdEngineAdminHost.MarketClosure({startTime: 1_768_435_200, endTime: 1_768_514_400}); // Thu 2026-01-15
+        config.marketClosures[2] = ICfdEngineAdminHost.MarketClosure({startTime: 1_784_678_400, endTime: 1_784_754_000}); // Wed 2026-07-22
+        config.marketClosures[3] = ICfdEngineAdminHost.MarketClosure({startTime: 1_784_764_800, endTime: 1_784_840_400}); // Thu 2026-07-23
         config.fadRunwaySeconds = 24 hours;
 
         vm.startPrank(owner);
@@ -196,7 +197,7 @@ contract PerpOracleHandler is Test {
     function configureFadMaxStaleness(
         uint256 secondsFuzz
     ) external {
-        uint256 seconds_ = bound(secondsFuzz, 1 hours, 7 days);
+        uint256 seconds_ = bound(secondsFuzz, engineAdmin.MIN_FAD_MAX_STALENESS(), 7 days);
         vm.startPrank(owner);
         ICfdEngineAdminHost.EngineFreshnessConfig memory config;
         config.fadMaxStaleness = seconds_;

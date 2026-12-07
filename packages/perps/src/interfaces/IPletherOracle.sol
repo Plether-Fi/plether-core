@@ -429,7 +429,7 @@ interface IPletherOracle {
     /// @notice Returns whether the market calendar allows frozen-oracle policy.
     /// @dev Delegates to the engine's canonical calendar. The recurring window follows Pyth FX hours from Friday
     ///      17:00 New York time through Sunday 16:59:59 New York time, including US daylight-saving transitions.
-    ///      Day overrides and scheduled closure intervals can add freezing. FAD shoulders do not freeze pricing.
+    ///      Scheduled closure intervals can add freezing. FAD shoulders do not freeze pricing.
     /// @return Whether frozen-oracle policy is active at the current timestamp.
     function isOracleFrozen() external view returns (bool);
 
@@ -469,6 +469,13 @@ interface IPletherOracle {
     ///         and for all liquidation pricing.
     /// @return Aggregate-confidence multiplier in basis points.
     function adverseConfidenceMultiplierBps() external view returns (uint256);
+
+    /// @notice Returns the newest component publish time accepted by a live `PoolReconcile` update.
+    /// @dev Live historical order fills start strictly after this timestamp (`lastPoolReconcilePublishTime + 1`) so
+    ///      orders committed before an LP epoch settlement cannot execute on an oracle tick older than (or earlier
+    ///      within the same second as) the mark that settled the pool.
+    /// @return Publish timestamp in Unix seconds, or zero before any live `PoolReconcile` update.
+    function lastPoolReconcilePublishTime() external view returns (uint64);
 
     /// @notice Returns the engine used for cap, side, and calendar state.
     /// @return Configured perps engine.

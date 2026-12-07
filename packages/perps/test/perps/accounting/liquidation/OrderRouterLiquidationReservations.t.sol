@@ -14,6 +14,7 @@ import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 
 import {IOrderRouterAccounting} from "@plether/perps/interfaces/IOrderRouterAccounting.sol";
+import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 
 contract OrderRouterLiquidationReservationTest is BasePerpTest {
 
@@ -423,7 +424,7 @@ contract OrderRouterLiquidationReservationTest is BasePerpTest {
         policyEvaluator.assessCommittedOrder(address(engine), fundedOrder, address(this), 1e8);
     }
 
-    function test_QueuedOpposingCloseStillChecksOpenFundingAndAllowsFundedReplacement() public {
+    function test_QueuedOpposingCloseRejectsOpposingOpenAndAllowsReplacementAfterClose() public {
         _fundTrader(trader, 900e6);
         _open(trader, CfdTypes.Side.LONG, 10_000e18, 250e6, 1e8);
         vm.prank(trader);
@@ -438,6 +439,22 @@ contract OrderRouterLiquidationReservationTest is BasePerpTest {
         assertEq(uint8(preview.invalidReason), uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING));
 
         uint64 nextId = router.nextCommitId();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING)
+            )
+        );
+        vm.prank(trader);
+        router.commitOrder(request);
+        assertEq(router.nextCommitId(), nextId, "Rejected opposing opens never enter the queue");
+        assertEq(router.pendingOrderCounts(trader), 1, "Only the close remains pending");
+        assertEq(router.getAccountReservations(trader).committedMarginAssets, 0);
+
+        _ensureLaterOracleTime();
+        router.executeOrder(closeId, _mockPythUpdateData(1e8));
+
+        nextId = router.nextCommitId();
         request.bounds.minPostPositionEquityAssets = 188e6; // Own equity is $187 after fee and reserve.
         vm.expectPartialRevert(ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector);
         vm.prank(trader);
@@ -449,14 +466,13 @@ contract OrderRouterLiquidationReservationTest is BasePerpTest {
         vm.prank(trader);
         router.commitOrder(request);
         assertEq(router.nextCommitId(), nextId, "Rejected replacements never enter the queue");
-        assertEq(router.pendingOrderCounts(trader), 1, "Only the close remains pending");
+        assertEq(router.pendingOrderCounts(trader), 0);
         assertEq(router.getAccountReservations(trader).committedMarginAssets, 0);
 
         request.bounds.maxPostLeverageBps = type(uint32).max;
         vm.prank(trader);
         uint64 openId = router.commitOrder(request);
         _ensureLaterOracleTime();
-        router.executeOrder(closeId, _mockPythUpdateData(1e8));
         OrderV3Types.ExecutionResult memory result = router.executeOrder(openId, _mockPythUpdateData(1e8));
         assertEq(uint8(result.status), uint8(OrderV3Types.LifecycleStatus.Executed));
         (uint256 size,,,, CfdTypes.Side side,,) = engine.positions(trader);

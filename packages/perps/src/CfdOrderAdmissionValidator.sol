@@ -41,6 +41,9 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         CfdTypes.Side side;
         uint256 size;
         uint256 closeableSize;
+        // Worst-case size per side assuming every queued close fails: live size plus eligible queued opens.
+        uint256[2] reachableSize;
+        bool hasLivePendingOrder;
     }
 
     constructor(
@@ -68,10 +71,21 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         _validateRequest(request, domain);
         QueuedPosition memory position = _queuedPosition(account, domain, riskParams);
         domain.executionBountyAssets = bountyAssets;
-        if (position.exists && position.side != request.side) {
+        uint8 otherSide = request.side == CfdTypes.Side.LONG ? uint8(CfdTypes.Side.SHORT) : uint8(CfdTypes.Side.LONG);
+        if (position.reachableSize[otherSide] != 0) {
             revert OrderRouter__PredictableOpenInvalid(uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING));
         }
-        if (position.size > request.bounds.maxPostPositionSize - request.sizeDelta) {
+        // Queued closes may fail while later opens still fill, so they receive no credit against maxPostPositionSize.
+        if (position.reachableSize[uint8(request.side)] > request.bounds.maxPostPositionSize - request.sizeDelta) {
+            revert OrderRouter__ImpossibleExecutionRequest();
+        }
+        // With the open band on, post-position bounds are evaluated on live state only; disallow tight post-position
+        // equity/leverage bounds when an earlier live pending order can change the account's pre-open position.
+        if (
+            position.hasLivePendingOrder && engine.minOpenSlippageToleranceBps() != 0
+                && (request.bounds.minPostPositionEquityAssets != 0
+                    || request.bounds.maxPostLeverageBps != type(uint32).max)
+        ) {
             revert OrderRouter__ImpossibleExecutionRequest();
         }
         (uint256 minimumPrice, uint256 maximumPrice) = OrderValidationLib.executionPriceRange(
@@ -175,6 +189,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
         position.closeableSize = position.size;
         QueueScan memory scan;
         scan.liveSide = position.side;
+        position.reachableSize[uint8(scan.liveSide)] = position.size;
         scan.router = IAdmissionRouter(engine.orderRouter());
         uint64 orderId = scan.router.accountHeadOrderId(account);
         if (orderId == 0) {
@@ -242,6 +257,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
                     && (position.size == pending.sizeDelta
                         || bounds.minPostPositionEquityAssets <= uint256(type(int256).max))
             ) {
+                position.hasLivePendingOrder = true;
                 position.size -= pending.sizeDelta;
                 position.exists = position.size != 0;
                 if (pending.side == liveSide) {
@@ -254,31 +270,58 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
             }
             return position;
         }
-        if (position.exists && pending.side != position.side) {
-            return position;
-        }
-        if (position.size > bounds.maxPostPositionSize - pending.sizeDelta) {
-            return position;
-        }
+        return _projectPendingOpen(position, pending, bounds, domain, riskParams);
+    }
+
+    function _projectPendingOpen(
+        QueuedPosition memory position,
+        IOrderRouterAccounting.PendingOrderView memory pending,
+        OrderV3Types.ExecutionBounds memory bounds,
+        OrderValidationLib.ExecutionDomain memory domain,
+        CfdTypes.RiskParams memory riskParams
+    ) private pure returns (QueuedPosition memory) {
+        uint256 sideIdx = uint8(pending.side);
         (uint256 minimumPrice, uint256 maximumPrice) = OrderValidationLib.executionPriceRange(
             pending.side, false, pending.sizeDelta, pending.targetPrice, bounds, domain
         );
         if (
-            CfdEnginePlanLib.getQueuedOpenRevertCode(
-                    position.size,
-                    pending.sizeDelta,
-                    pending.marginDelta,
-                    minimumPrice,
-                    maximumPrice,
-                    domain.vpiDisabled ? domain.executionFeeBps : 0,
-                    riskParams
-                ) != CfdEnginePlanTypes.OpenRevertCode.OK
+            position.reachableSize[1 - sideIdx] == 0
+                && position.reachableSize[sideIdx] <= bounds.maxPostPositionSize - pending.sizeDelta
+                && CfdEnginePlanLib.getQueuedOpenRevertCode(
+                        position.reachableSize[sideIdx],
+                        pending.sizeDelta,
+                        pending.marginDelta,
+                        minimumPrice,
+                        maximumPrice,
+                        domain.vpiDisabled ? domain.executionFeeBps : 0,
+                        riskParams
+                    ) == CfdEnginePlanTypes.OpenRevertCode.OK
+        ) {
+            position.hasLivePendingOrder = true;
+            position.reachableSize[sideIdx] += pending.sizeDelta;
+        }
+        if (
+            (position.exists && pending.side != position.side)
+                || position.size > bounds.maxPostPositionSize - pending.sizeDelta
+                || CfdEnginePlanLib.getQueuedOpenRevertCode(
+                        position.size,
+                        pending.sizeDelta,
+                        pending.marginDelta,
+                        minimumPrice,
+                        maximumPrice,
+                        domain.vpiDisabled ? domain.executionFeeBps : 0,
+                        riskParams
+                    ) != CfdEnginePlanTypes.OpenRevertCode.OK
         ) {
             return position;
         }
+        position.hasLivePendingOrder = true;
         position.exists = true;
         position.side = pending.side;
         position.size += pending.sizeDelta;
+        if (position.size > position.reachableSize[sideIdx]) {
+            position.reachableSize[sideIdx] = position.size;
+        }
         return position;
     }
 

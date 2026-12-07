@@ -554,7 +554,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         assertGt(address(redemptionMathSidecar).code.length, 0, "redemption math sidecar code");
         assertEq(
             redemptionMathSidecar.implementationId(),
-            keccak256("Plether.HousePoolRedemptionMathSidecar.v2"),
+            keccak256("Plether.HousePoolRedemptionMathSidecar.v3"),
             "redemption math sidecar ID"
         );
         assertFalse(pool.lpEpochSettlementPaused(), "LP epoch settlement starts paused");
@@ -821,7 +821,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         BootstrapPerpsArbitrumSepoliaHarness bootstrapScript = new BootstrapPerpsArbitrumSepoliaHarness();
 
         bootstrapScript.verifyInitialReleaseConfig(deployed.housePool, deployed.router);
-        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 25);
+        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 5);
         assertEq(deployed.engine.fadRunwaySeconds(), 10 minutes);
         assertEq(deployed.engineAdmin.riskConfigActivationTime(), 0);
         assertEq(deployed.engineAdmin.TIMELOCK_DELAY(), 72 hours);
@@ -829,6 +829,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         assertEq(deployed.housePool.maxSeniorShareBps(), 8000);
         assertEq(deployed.router.minOpenNotionalAssets(), 1000e6);
         assertEq(deployed.router.maxExecutionWindowSeconds(), 30);
+        assertEq(deployed.router.maxPendingOrders(), 2);
         assertEq(deployed.router.maxOpenOrderExecutionBountyAssets(), 250_000);
         assertEq(deployed.router.positionProtectionTriggerBountyAssets(), 250_000);
         assertEq(deployed.router.pletherOracle().minOrderSettlementDelay(), 2);
@@ -847,7 +848,7 @@ contract ArbitrumSepoliaReleaseDefaultsTest is Test {
         vm.prank(owner);
         deployed.engineAdmin.proposeRiskConfig(nextEngineConfig);
         assertEq(deployed.engineAdmin.riskConfigActivationTime(), block.timestamp + 72 hours);
-        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 25, "proposal changed live Engine config");
+        assertEq(deployed.engine.minOpenSlippageToleranceBps(), 5, "proposal changed live Engine config");
         vm.expectRevert(bytes("Outstanding Engine risk proposal"));
         bootstrapScript.verifyInitialReleaseConfig(deployed.housePool, deployed.router);
         vm.prank(owner);

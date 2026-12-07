@@ -409,9 +409,8 @@ contract ClosePositionBoundsTest is BasePerpTest {
 
     function test_FullCloseWaiverPreservesQueuedOpenMarginAndBlocksUnhealthyExitShielding() public {
         // Trigger 5a/5b: a full close waiving excess action charge never consumes queued open committed margin,
-        // so neither post-commit depositFor nor additional queued opens can toggle a queued reopen or flip.
-        _assertFullCloseWaiverPreservesFollower(false);
-        _assertFullCloseWaiverPreservesFollower(true);
+        // so post-commit depositFor cannot toggle a queued same-side reopen (opposing queued flips are rejected at commit).
+        _assertFullCloseWaiverPreservesFollower();
 
         // Anti-shielding guard: an unhealthy/underwater live position cannot park free settlement in a queued open
         // behind a full close to shield cash from terminal close action charges.
@@ -426,49 +425,59 @@ contract ClosePositionBoundsTest is BasePerpTest {
                 _closeRequest(keccak256("t5-unhealthy-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
             );
             OrderV3Types.OrderRequest memory shieldOpen =
-                _openRequest(keccak256("t5-shield-open"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6);
-            vm.expectPartialRevert(IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector);
+                _openRequest(keccak256("t5-shield-open"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN)
+                )
+            );
             vm.prank(TRADER);
             router.commitOrder(shieldOpen);
+
+            OrderV3Types.OrderRequest memory opposingFlip =
+                _openRequest(keccak256("t5-opposing-flip"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING)
+                )
+            );
+            vm.prank(TRADER);
+            router.commitOrder(opposingFlip);
             vm.revertToStateAndDelete(sGuard);
         }
     }
 
     function test_QueuedSecondOpenBehindFullCloseBlockedWhenLivePositionBecomesUnhealthy() public {
-        _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(true);
-        _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(false);
+        _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive();
 
-        // Control: when the live position stays healthy, queuing [FullClose, Open1, Open2] remains allowed.
+        // Control: when the live position stays healthy, queuing [FullClose, Open1, Open2] on the same side remains allowed.
         uint256 sHealthy = vm.snapshotState();
         _fundTrader(TRADER, 5000e6);
         _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
         _commitAsTrader(_closeRequest(keccak256("t5-healthy-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max));
-        _commitAsTrader(_openRequest(keccak256("t5-healthy-open1"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6));
+        _commitAsTrader(_openRequest(keccak256("t5-healthy-open1"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6));
         uint64 open2Id =
-            _commitAsTrader(_openRequest(keccak256("t5-healthy-open2"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6));
+            _commitAsTrader(_openRequest(keccak256("t5-healthy-open2"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6));
         assertGt(open2Id, 0, "healthy live position can still queue a second open behind its full close");
         vm.revertToStateAndDelete(sHealthy);
     }
 
-    function _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive(
-        bool flip
-    ) internal {
+    function _assertSecondOpenBehindFullCloseBlockedOnUnhealthyLive() internal {
         uint256 s = vm.snapshotState();
         _fundTrader(TRADER, 5000e6);
         _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
 
         // Commit [FullClose, Open1] while the live position is healthy.
-        CfdTypes.Side followSide = flip ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
-        _commitAsTrader(
-            _closeRequest(keccak256(abi.encode("t5-2nd-close", flip)), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
-        );
-        _commitAsTrader(_openRequest(keccak256(abi.encode("t5-2nd-open1", flip)), followSide, CLOSE_SIZE, 500e6));
+        _commitAsTrader(_closeRequest(keccak256("t5-2nd-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max));
+        _commitAsTrader(_openRequest(keccak256("t5-2nd-open1"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6));
 
         // Live LONG becomes unhealthy before FullClose executes; a second open cannot bypass the exit-health guard.
         vm.warp(vm.getBlockTimestamp() + 1);
         router.updateMarkPrice(_mockPythUpdateData(102_000_000));
         OrderV3Types.OrderRequest memory open2 =
-            _openRequest(keccak256(abi.encode("t5-2nd-open2", flip)), followSide, CLOSE_SIZE, 500e6);
+            _openRequest(keccak256("t5-2nd-open2"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
@@ -480,9 +489,7 @@ contract ClosePositionBoundsTest is BasePerpTest {
         vm.revertToStateAndDelete(s);
     }
 
-    function _assertFullCloseWaiverPreservesFollower(
-        bool flip
-    ) internal {
+    function _assertFullCloseWaiverPreservesFollower() internal {
         uint256 s = vm.snapshotState();
         CfdTypes.RiskParams memory params = _riskParams();
         params.vpiFactor = 0.1e18;
@@ -498,17 +505,9 @@ contract ClosePositionBoundsTest is BasePerpTest {
             clearinghouse.withdraw(TRADER, free - needed);
         }
 
-        uint64 closeId = _commitAsTrader(
-            _closeRequest(keccak256(abi.encode("t5-close", flip)), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
-        );
-        uint64 followerId = _commitAsTrader(
-            _openRequest(
-                keccak256(abi.encode("t5-follow", flip)),
-                flip ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG,
-                CLOSE_SIZE,
-                500e6
-            )
-        );
+        uint64 closeId =
+            _commitAsTrader(_closeRequest(keccak256("t5-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max));
+        uint64 followerId = _commitAsTrader(_openRequest(keccak256("t5-follow"), CfdTypes.Side.LONG, CLOSE_SIZE, 500e6));
         assertEq(clearinghouse.getAccountAssetBuckets(TRADER).freeSettlementAssets, 0);
 
         // External short skew creates positive close VPI well above the $20 liquidation reserve while adverse

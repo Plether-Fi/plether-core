@@ -102,7 +102,7 @@
     "baseCarryBps": 500,
     "executionFeeBps": 4,
     "settlementBufferBps": 25,
-    "minOpenSlippageToleranceBps": 25,
+    "minOpenSlippageToleranceBps": 5,
     "frozenCloseSpreadBps": 50,
     "basketMaxConfidenceRatioBps": 25,
     "minOrderSettlementDelay": 2,

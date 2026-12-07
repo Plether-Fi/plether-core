@@ -1,0 +1,289 @@
+{
+  "schemaVersion": 4,
+  "orderInterfaceVersion": 3,
+  "network": {
+    "name": "arbitrum-sepolia",
+    "chainId": 421614
+  },
+  "release": {
+    "version": "v2.2.0",
+    "date": "2026-12-06",
+    "sourceCommit": "39632b624678a74c5e5644232419ac927359107a",
+    "forgeVersion": "1.5.1-stable",
+    "phase": "active",
+    "deploymentBlock": 335578872,
+    "deployer": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "owner": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "guardian": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "deploymentTimeProtocolTreasury": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "pyth": "0x0B73614636C855Bf23F342F307FB981A3e47f42B"
+  },
+  "contracts": {
+    "settlementToken": {
+      "artifact": "script/DeployPerpsArbitrumSepolia.s.sol:MockUSDG",
+      "address": "0x7dD0D115cC2dd69cB5De0BDe6e12B34c487D9E1D",
+      "runtimeCodeHash": "0xa642c25f415b334d2d56a562a4c0fe11dbeb3e0c3d69a23acf20a5540a9362ae"
+    },
+    "marginClearinghouse": {
+      "address": "0x1b9A4F19D86746210f58DFA5b60BE7b938B1747f",
+      "runtimeCodeHash": "0x90ddca7e5477525413db4f52a532551a73d0e00dfe7c77df6be17e92c1d497cb"
+    },
+    "cfdEngine": {
+      "artifact": "script/DeployPerpsArbitrumSepolia.s.sol:ArbitrumSepoliaReleaseEngine",
+      "address": "0x422A73695C068794d9517357e054e590f36b3617",
+      "runtimeCodeHash": "0x1564e3b3cd2874c6b3952fac88c17c4e7618715f5b2ca06421fc016b1d7b3e92"
+    },
+    "cfdEnginePlanningReader": {
+      "address": "0x341e390F0c60FE27402bF8a18E509899D4f6350b",
+      "runtimeCodeHash": "0xd8383f068297a25e098de725aa4f52a5799cc1ff5e3fb5194ad5a3fa2c8cfdad"
+    },
+    "terminalNavBookV2": {
+      "address": "0xbe715f81f11BAB5F44Af11Be3F378B2CDE178cde",
+      "runtimeCodeHash": "0x52729cf3aaaafcca712a7c5cef9c3a21402c8b6de8867bbd13e5637bc60f2668"
+    },
+    "cfdEnginePlanner": {
+      "address": "0x0536DFf1F29C2bf704Eb4D703C56F4E0674C4deb",
+      "runtimeCodeHash": "0xf5800239141799dacb6916927631da7e48ce27e34e23d76b99c8a86351b5a2b6"
+    },
+    "cfdEngineSettlementSidecar": {
+      "address": "0xDC7A0fd82834688680b535a59c72a5a0906f3a2f",
+      "runtimeCodeHash": "0xa73996e5e928cdd0e729d8bb9b6df5e6e11be5e5124e5331ac723ffb6075614a"
+    },
+    "cfdEngineAdmin": {
+      "address": "0xEbA4dc08d383D0B38958270FeAA095a09bA9c316",
+      "runtimeCodeHash": "0xd27f1ea5b7143cd894fbf1b8b98f8284531f96cd4eecbd301cb567c49c3afcfd"
+    },
+    "housePoolRedemptionMathSidecar": {
+      "address": "0x109B64B584A3324cB4639B5959EB462B6F3F0491",
+      "runtimeCodeHash": "0x44f684002cf2623f0ca801126a241635329e84b415fb56d03b851807dfda5e9c"
+    },
+    "housePool": {
+      "artifact": "script/DeployPerpsArbitrumSepolia.s.sol:ArbitrumSepoliaReleaseHousePool",
+      "address": "0xbC989D4110C10155e9a07C33374480fE61Ca66bF",
+      "runtimeCodeHash": "0x0f3a441443695c27574dd4229064200fcff686cd4257ceabf88b95b49a370c40"
+    },
+    "cfdEngineProtocolLens": {
+      "address": "0x92e3C079565Ea3AaB1B45Ea77f8D62FE2fA87A76",
+      "runtimeCodeHash": "0x388bf6264cf001c0cc16836b2f5934e6a4a90b1b9d79038b2c5f0727f600a567"
+    },
+    "seniorVault": {
+      "address": "0xA904a477cb0f34F6e65ed8daA115725106C8d130",
+      "runtimeCodeHash": "0x1ff101dde5720e35724e3b942ea582b7af2ea2f7b7d62b0af724d3df7de13fca"
+    },
+    "juniorVault": {
+      "address": "0xCd50583F91C6017Dda73Bf422329611223283BA0",
+      "runtimeCodeHash": "0x0832eb55ec3dbfb7aed0262b187f4b438b716c8e19c72fe09434cbda2d0ae774"
+    },
+    "cfdEngineAccountLens": {
+      "address": "0xD8F8796E09366D175c13AAeAC1f1a8f14E993B66",
+      "runtimeCodeHash": "0x5b03aac0af20879e9cc77d4883bca8efc59dedf088081a6b8dc4a9b934ddb83f"
+    },
+    "cfdEngineLens": {
+      "address": "0x63F806ca2f733E3F5189BB0D05b3cca10774DF91",
+      "runtimeCodeHash": "0x5d3581023a50b2bb7742c902ddb9e4775c473f799fcd55395662e0d000b5eeb9"
+    },
+    "cfdEngineOpenQuoter": {
+      "address": "0xcB8A77ae59C04133E6003D854792134fC451551F",
+      "runtimeCodeHash": "0x2d899c36b907f30e8c180dad71fdf4c89275432bad0c866fd05698d8baa13bbd"
+    },
+    "cfdOrderAdmissionValidator": {
+      "address": "0x0a2a21242C7680dBDA90614aDefD3495989c4B27",
+      "runtimeCodeHash": "0xbad2a0f9362ee2ddbd1ac962f4648475ed409023c8c7c50f8dd382130318c810"
+    },
+    "cfdOrderPolicyEvaluator": {
+      "address": "0x251C1c0D914A3489FD7eC431E3e63c2E6222D77e",
+      "runtimeCodeHash": "0xc89346d2dd95c224c0900f5493f8f08ee6f1fcd9dbea55e5a8a0993fbebe3fcc"
+    },
+    "cfdClosePreview": {
+      "address": "0xBF30D69433fb22f0318410A3b14eDEc32f727b6a",
+      "runtimeCodeHash": "0x319cb54f1b842aea047fdac517bd93e07e7fd8a9b5b2cf87106c61fef6e6e102"
+    },
+    "orderRouterExecutionSidecar": {
+      "address": "0x4EB4CcE0Cbda66A58bcC29018ae28052dD6422c9",
+      "runtimeCodeHash": "0x762bd7d3357f8990a35e28006fb984f729568b600883c92efee59b2155240d16"
+    },
+    "orderRecoverySidecar": {
+      "address": "0x8FE4e79951Bda5184490c56adE56a714EdB6D018",
+      "runtimeCodeHash": "0x217206db7e1b0a6d37259ef402b51f7a36bd4600e2dffbdc67f39eef8bfcb655"
+    },
+    "pletherOracle": {
+      "artifact": "script/DeployPerpsArbitrumSepolia.s.sol:ArbitrumSepoliaReleaseOracle",
+      "address": "0x2745e61Dbd1d14DFa69345449A4BD0B057d3674C",
+      "runtimeCodeHash": "0xf526b2920dd5d2451a8c078ff850c684492a168417893be8146c74f6346cbe54"
+    },
+    "orderRouterLiquidationBatchSidecar": {
+      "address": "0xaf990F9DdEDeE5f08c7875703D4f8fE2c463DfdF",
+      "runtimeCodeHash": "0x428f49821f34b7324264b971d9a9b8f90b74c17b398f9b7c946d038d20ec6dd8"
+    },
+    "orderLifecycleBook": {
+      "address": "0x7e9FEfeC65b686168f8338731038A8aBf3d90278",
+      "runtimeCodeHash": "0xc6ee7990af71dbd14f2bd96d085afbcf90380762a2c781242b9ccd9d879f4a89",
+      "executionConfigHash": "0xd7a8f346c79f47697c821be9eeabc06f46bf3a1ddef417acf77db25e1548e346"
+    },
+    "orderRouter": {
+      "artifact": "script/DeployPerpsArbitrumSepolia.s.sol:ArbitrumSepoliaReleaseRouter",
+      "address": "0x3c1FD71b95EDc38263D4fF6E592D35AC4A93f8Df",
+      "runtimeCodeHash": "0xa6655a2dc94c29ae75b97d8168d974ee85c131db64daba57b8aac694c8b22e2d"
+    },
+    "orderRouterAdmin": {
+      "address": "0xa00b277a9b97723270e9e21381b8344732b27Cde",
+      "runtimeCodeHash": "0x45f0284c7a13c69c7ac5a07c44203aa1b5f42904957b44d8000a196ab62959da"
+    },
+    "positionProtectionBook": {
+      "address": "0xa59fca09C5c0267049612515CBea103b7c0DC9E2",
+      "runtimeCodeHash": "0x5fc694a33f93f41288f666fe501af5d67cbe7e5b044628184d95af1414d5c48f"
+    },
+    "perpsPublicLens": {
+      "address": "0xbF13790F6F8987a0B93E5d8Cc6A276F44446c42d",
+      "runtimeCodeHash": "0x4a8807488e1d77ff7363cc0a0bd71cb707d32b646f0fc105cdce29b83e09ce6b"
+    },
+    "settlementMonitorLens": {
+      "address": "0xe687dF2dDC13f03b9184485962C7E4736A054868",
+      "runtimeCodeHash": "0x37a2a9370ed81cc017f91d321101ce99f2dcb0f0457562a67ab0d2174815221b"
+    },
+    "settlementMonitorLensSidecar": {
+      "address": "0xBf73a1dFeD3e45fC4FfA495CC1A120aF4934c8ac",
+      "runtimeCodeHash": "0x782db8d2f2a05221482490b9ffdbbc6eff9ee806301619c873ddd0031da016c7"
+    },
+    "emergencyPauseCoordinator": {
+      "address": "0x06Dc33Ac30335E14E01D89d1893D48DD438d50Ba",
+      "runtimeCodeHash": "0xcf8b3215de44ec2d31d3b84e1b95272c2c44163f8e16cd287474d07320ebb7d5"
+    }
+  },
+  "settlementToken": {
+    "name": "Mock USDG",
+    "symbol": "USDG",
+    "decimals": 6,
+    "isMock": true,
+    "supportsReceiveWithAuthorization": false,
+    "supportsBridgeFunding": false
+  },
+  "rewards": {
+    "status": "not_applicable",
+    "holdingContracts": [
+      "marginClearinghouse",
+      "housePool"
+    ],
+    "payoutAddress": null,
+    "payoutController": null
+  },
+  "economics": {
+    "vpiFactorWad": "10000000000000000",
+    "maxSkewRatioWad": "400000000000000000",
+    "maintenanceMarginBps": 10,
+    "initialMarginBps": 30,
+    "liquidationChargeBps": 10,
+    "minimumLiquidationChargeAssets": "1000000",
+    "keeperShareBps": 5000,
+    "protocolShareBps": 0,
+    "minimumKeeperPayoutAssets": "500000",
+    "fadMarginBps": 200,
+    "fadRunwaySeconds": 600,
+    "fadLeadSeconds": 600,
+    "fadLagSeconds": 300,
+    "fadMaxStalenessSeconds": 432000,
+    "baseCarryBps": 500,
+    "executionFeeBps": 4,
+    "settlementBufferBps": 25,
+    "minOpenSlippageToleranceBps": 5,
+    "frozenCloseSpreadBps": 50,
+    "basketMaxConfidenceRatioBps": 25,
+    "minOrderSettlementDelay": 2,
+    "orderSettlementWindow": 15,
+    "adverseConfidenceMultiplierBps": 2500,
+    "minimumOpenNotionalAssets": "1000000000",
+    "maxExecutionWindowSeconds": 30,
+    "maxPendingOrders": 5,
+    "openOrderExecutionBountyBps": 1,
+    "minOpenOrderExecutionBountyAssets": "10000",
+    "maxOpenOrderExecutionBountyAssets": "250000",
+    "closeOrderExecutionBountyAssets": "0",
+    "positionProtectionTriggerBountyAssets": "250000",
+    "maxSeniorExposureAssets": "40000000000000",
+    "maxSeniorShareBps": 8000,
+    "seniorSeedAssets": "1000000",
+    "juniorSeedAssets": "1000000",
+    "seniorSeedReceiver": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "juniorSeedReceiver": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "juniorMaintenanceFeeAprBps": 0,
+    "juniorMaintenanceFeeRecipient": "0x5a71a4094Ec81165Ada48AA4c27dA48ec27E0d6B",
+    "juniorFeeRecipientIsDeploymentTreasurySnapshot": true
+  },
+  "deploymentInitialization": {
+    "engineReleaseValuesConstructorInitialized": true,
+    "housePoolReleaseValuesConstructorInitialized": true,
+    "routerReleaseValuesConstructorInitialized": true,
+    "engineConfigActivationTimeAtDeployment": "0",
+    "housePoolConfigActivationTimeAtDeployment": "0",
+    "routerConfigActivationTimeAtDeployment": "0"
+  },
+  "transactions": {
+    "deployment": [
+      "0x5fcd4a79165a6b10b1d8652a4eb117db41b3fb9567bc840fda374092b8ecf830",
+      "0x2e8716ca78f15c49264fb05c9f8b63cc19e9de0496045369ab51596c417238ec",
+      "0xf4ec231c18dc98da3daf4ee88ea418d3706d0493a6e63b72e7b40284be8b270a",
+      "0x6924f6bf963c278138b3522f37ad2074219406878406d5a3949f2430dbd6924f",
+      "0x9f5a9711a31ccab4e5c232013997a3c4334209e1bf8b49167a07b33083cf9edc",
+      "0xd5e5ef746222932d27d9403749b16c35417a752bb72b852e5088e20c7ea0aea9",
+      "0xd7c92e03501b61bfe932bbdbda2368eeedfa2c71cc88a349a1c0d14e9ebaf71e",
+      "0x85b4f733c7ff3e5fc03a55ff05399777ecde209ceebf1c08d6669ea1412dc70e",
+      "0xc03b9865536801cf47790f755ffb4f8666b23583bb660e3254cbfb92083eb96a",
+      "0x5046adf5e2ab71eda6ed3944071e39619f9d8edddcc09243aae031a492539ce8",
+      "0x6e576122b250c1b4bb62cb674564d712e7fe4472f6795f6f4260c510a92ac81b",
+      "0xaf0c729f1273058dbe5c4db00c56fdbfbb69096ec2078ca9f5c45d091442fe0f",
+      "0x217d1f29d8d2573f829d1a7680c8abda913100c91969932a1f6c003d6b51c847",
+      "0x95cb917da94ab8c0bebc4029c163b51447e2432868c96d11fe7f1530a86a90aa",
+      "0x8bfe2c00368762d7dc92c26694d118522b5846f3da519195a62d6b787d03ddd0",
+      "0x317a22e12b321cad41bc55a96160c55549a8e7fc8caeebb8a563a1edfb4ba3a1",
+      "0x3731ffcc5dd231fc81645c7fed4114795fa7e2c6a6ef7c2adc40f66a4549ce8e",
+      "0x75fdc34730935664cc772df7f41933ccd39975176081ed4ca73f7df55eb75189",
+      "0x54cc50ec200f1541c9f108d682800c3e5dbb2cb5b8b96590aa7edb495b3ce674",
+      "0x36c8039e89eebf9ea3209f4b48046c105e20b88985c43142269cd1b3b5c78e1e",
+      "0xe2f8b23f31a9a0aa0ae2fe84972d5e55a9e8368a2e4300592b2e5e1843bd6587",
+      "0xa950253e6596fd4ca3c6471574cdda314ff2f0c08da41ab674dee095813bc266",
+      "0xabc55586a42e92401fca317e3204926860561c549f77fc4d25bfd0930373557b",
+      "0x2d79c570ee2c8d5595902ede382f5e27dfa979edccae01a22126185c3586119c",
+      "0xd1ff05d919c4cd12e98cf53fa05c40ddd630be3a3c3a01db8a3eb04cba049687",
+      "0x018267f8a1ef14e9d363f2f76a545ee9b48ad5ad120dd9c07bf0e5b3a9dcc8f7",
+      "0x45fdbfe2dbdfe965d4102426dbc73adcb920c7a14f31915ec2d2da472d8dbf02",
+      "0x5668546393e1aed30f71d98c108b0c3980b1b5ba346ba9e2795f0029a0eda417",
+      "0x7c7f6db58208f5df1ac088b78717e24e68ae2ded09f80dad5522e23cf1313de1",
+      "0x062949a9a4f79fabebec6891af5cd4e7960123561a945b1eac35bdaf44b71b90",
+      "0x8f1a2b69a92097003d567e893505680bed25cdae83ebab732c0615cb651659df",
+      "0xf6ddb1377fb6390e582049d8f0fa71d8b16de32be50de89b0cb33d31c26ae6e6"
+    ],
+    "bootstrapSeeding": [
+      "0x6444cc610f1c9cf6af4398aea30359d9cf25c2840121c89dc2415f473baa8905",
+      "0x343b9ffaf1f855d8229f3181c6698ba7657ba572493ae387bcc062ae5e14a9d8",
+      "0xb9c011e8a2bd63b11b3cc2e2655ee1cf6573ccb8387213e796c9751a9af28c44",
+      "0x9d58e061ab4397fc7f31a33a58c5698405dbd0c9e17de08f89f92c26669c290d",
+      "0x67c95582de33f9f11e202cc75bc7828ffa68c2506e000f8892df4158eada6968"
+    ],
+    "activation": [
+      "0x5e801a4d6bdc579cc239bdc5a93da88a572caedb316aa56ca2636ebea4d4d4bd"
+    ],
+    "liquidity": [
+      "0xba48eee95d34044c5de2ba4f6d2a7ba34b791613a59c574e3db84bf52456b21a",
+      "0x0657016f0135a056c9db4476b79422743ab2e1514d33116a98f0009642d01c02",
+      "0x96b860acaeb57228d8118a539788081bb1aa5ed5adece4b1de39fddfe0a761f4"
+    ]
+  },
+  "verification": {
+    "deployedPhase": {
+      "txOrRunId": "0xf6ddb1377fb6390e582049d8f0fa71d8b16de32be50de89b0cb33d31c26ae6e6",
+      "passed": true
+    },
+    "seededPhase": {
+      "txOrRunId": "0x67c95582de33f9f11e202cc75bc7828ffa68c2506e000f8892df4158eada6968",
+      "passed": true
+    },
+    "activePhase": {
+      "txOrRunId": "0x5e801a4d6bdc579cc239bdc5a93da88a572caedb316aa56ca2636ebea4d4d4bd",
+      "passed": true
+    },
+    "authenticatedPythDryRun": {
+      "timestamp": "2026-12-06T20:21:58Z",
+      "passed": true
+    }
+  }
+}

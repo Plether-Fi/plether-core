@@ -59,7 +59,7 @@ interface ICfdEngineTypes {
     error CfdEngine__NoOpenPosition();
     /// @notice Risk, fee, spread, price-cap, or liquidation-bounty parameters violate engine bounds.
     error CfdEngine__InvalidRiskParams();
-    /// @notice A risk-increasing or withdrawal action was attempted while degraded mode is latched.
+    /// @notice A risk-increasing action was attempted while degraded mode is latched (retained for ABI compatibility).
     error CfdEngine__DegradedMode();
     /// @notice Degraded-mode recovery was requested while degraded mode was not latched.
     error CfdEngine__NotDegraded();

@@ -896,7 +896,7 @@ contract PositionProtectionTest is PositionProtectionFixture {
         _assertPendingCloseLimits(retryOrderId, params.closeLimits);
     }
 
-    function test_SelfTriggerKeepsCarrySubjectToCloseBounds() public {
+    function test_SelfTriggerExcludesExecutionCarryFromCloseBounds() public {
         _startRecordingLogs();
         // Self-triggering defers carry to the linked close; execution-time carry is excluded from debit bounds so
         // accrued holding carry cannot brick or toggle a take-profit/stop-loss close, while still collected and

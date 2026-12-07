@@ -65,14 +65,18 @@ contract EngineMarketCalendarTest is CfdEngineTestBase {
     }
 
     function test_MarketCalendar_HolidayReopenMatchesOracleAndPool() public {
-        uint256[2] memory days_ = [uint256(1_784_678_400), uint256(1_768_348_800)];
-        uint256[2] memory boundaries = [uint256(21 hours), uint256(22 hours)];
+        uint256[2] memory days_ = [uint256(1_768_348_800), uint256(1_784_678_400)];
+        uint256[2] memory boundaries = [uint256(22 hours), uint256(21 hours)];
         ICfdEngineAdminHost.EngineCalendarConfig memory config = _engineCalendarConfig();
-        config.fadDayTimestamps = new uint256[](4);
+        config.marketClosures = new ICfdEngineAdminHost.MarketClosure[](4);
         for (uint256 season; season < days_.length; ++season) {
-            // Governance continues to accept arbitrary timestamps normalized to UTC override dates.
-            config.fadDayTimestamps[season * 2] = days_[season] + 12 hours;
-            config.fadDayTimestamps[season * 2 + 1] = days_[season] + 1 days + 12 hours;
+            uint256 dayStart = days_[season];
+            uint256 boundary = boundaries[season];
+            config.marketClosures[season * 2] =
+                ICfdEngineAdminHost.MarketClosure({startTime: uint64(dayStart), endTime: uint64(dayStart + boundary)});
+            config.marketClosures[season * 2 + 1] = ICfdEngineAdminHost.MarketClosure({
+                startTime: uint64(dayStart + 1 days), endTime: uint64(dayStart + 1 days + boundary)
+            });
         }
         config.fadRunwaySeconds = 24 hours;
         _setCalendarConfig(config);
@@ -87,7 +91,7 @@ contract EngineMarketCalendarTest is CfdEngineTestBase {
             _assertCalendarStatus(dayStart + 1 days - 1, false, true);
             _assertCalendarStatus(dayStart + 1 days, true, true);
             _assertCalendarStatus(dayStart + 1 days + boundary, false, true);
-            _assertCalendarStatus(dayStart + 2 days, false, false);
+            _assertCalendarStatus(dayStart + 1 days + boundary + 5 minutes, false, false);
         }
     }
 
