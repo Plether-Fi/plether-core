@@ -241,14 +241,11 @@ abstract contract OrderLiquidationBatchLogic is IOrderRouterErrors {
 
         _validateFreshRequest(host, account, request, enforceProtectionLock);
         uint256 executionBountyAssets;
+        uint256 commitPrice;
         if (request.isClose) {
             _validateCloseAdmission(host, account, request.side, request.sizeDelta);
         } else {
-            uint256 commitPrice;
             (executionBountyAssets, commitPrice) = _validatedOpenBounty(host, account, request);
-            if (host.engine().minOpenSlippageToleranceBps() != 0) {
-                _delegateOpenToleranceBand(host, account, request, commitPrice, executionBountyAssets);
-            }
         }
         if (executionBountyAssets > request.bounds.maxExecutionBountyAssets) {
             revert IOrderLifecycleBook.OrderLifecycleBook__ExecutionBountyAboveBound(
@@ -268,6 +265,9 @@ abstract contract OrderLiquidationBatchLogic is IOrderRouterErrors {
             revert IOrderLifecycleBook.OrderLifecycleBook__OrderIdAlreadyUsed(orderId);
         }
         _queueCommittedOrder(host, account, orderId, request, executionBountyAssets);
+        if (!request.isClose && host.engine().minOpenSlippageToleranceBps() != 0) {
+            _delegateOpenToleranceBand(host, orderId, request.side, request.targetPrice, commitPrice);
+        }
         uint256 minimum = request.bounds.minPostSettlementBalanceAssets;
         if (minimum != 0) {
             // Reservations have completed. A positive floor reserves the declared worst-case debit, not a preview.
@@ -422,16 +422,14 @@ abstract contract OrderLiquidationBatchLogic is IOrderRouterErrors {
 
     function _delegateOpenToleranceBand(
         IOrderLiquidationBatchHost host,
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 commitPrice,
-        uint256 executionBountyAssets
+        uint64 orderId,
+        CfdTypes.Side side,
+        uint256 targetPrice,
+        uint256 commitPrice
     ) private {
         address recovery = IOrderExecutionSidecarRecovery(host.executionSidecar()).recoverySidecar();
         (bool success, bytes memory result) = recovery.delegatecall(
-            abi.encodeCall(
-                OrderRecoverySidecar.validateOpenToleranceBand, (account, request, commitPrice, executionBountyAssets)
-            )
+            abi.encodeCall(OrderRecoverySidecar.validateOpenToleranceBand, (orderId, side, targetPrice, commitPrice))
         );
         if (!success) {
             assembly ("memory-safe") {

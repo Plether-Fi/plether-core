@@ -484,4 +484,136 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         }
     }
 
+    function test_BandIncludesCommitmentCarryForLongAndShortIncreases() public {
+        ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+        cfg.riskParams.baseCarryBps = 500;
+        cfg.riskParams.vpiFactor = 0.01e18;
+        cfg.minOpenSlippageToleranceBps = TOLERANCE_BPS;
+        engineAdmin.proposeRiskConfig(cfg);
+        vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+        engineAdmin.finalizeRiskConfig();
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+
+        for (uint256 dir; dir < 2; ++dir) {
+            uint256 dirCheckpoint = vm.snapshotState();
+            CfdTypes.Side side = CfdTypes.Side(dir);
+            uint256 targetPrice = side == CfdTypes.Side.LONG ? lowPrice : highPrice;
+
+            // Open a live position, then advance 6h so real indexed carry accrues before the increase commit.
+            OrderV3Types.OrderRequest memory initialReq = _openRequest(side, 50_000e18, 1000e6, targetPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 initId = router.commitOrder(initialReq);
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory initRes = router.executeOrder(initId, _mockPythUpdateData(BOUNTY_PRICE));
+            assertEq(uint8(initRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+            vm.warp(vm.getBlockTimestamp() + 6 hours);
+            router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+            // Probe exact commitment carry and committed assessments at commitPrice and highPrice, then rewind.
+            uint256 preCommitCheckpoint = vm.snapshotState();
+            OrderV3Types.OrderRequest memory probeReq = _openRequest(side, BOUNTY_SIZE, 250e6, targetPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 probeId = router.commitOrder(probeReq);
+            OrderV3Types.PendingIntent memory probePending = router.lifecycleBook().pendingIntent(probeId);
+            uint256 carry = probePending.commitment.carryCollectedAssets;
+            uint256 bounty = probePending.executionBountyAssets;
+            OrderV3Types.ExecutionAssessment memory commitAssess =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), BOUNTY_PRICE);
+            OrderV3Types.ExecutionAssessment memory highAssess =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), highPrice);
+            assertTrue(vm.revertToStateAndDelete(preCommitCheckpoint));
+
+            uint256 commitTradeCost = commitAssess.actionChargeAssessedAssets - carry;
+            uint256 highTradeCost = highAssess.actionChargeAssessedAssets - carry;
+            assertGt(carry, 0, "existing position accrues commitment carry");
+            assertGt(highTradeCost, commitTradeCost, "trade cost rises across the upper tolerance edge");
+            // Prove the former bypass window: carry + commitTradeCost exceeded execution-only highTradeCost.
+            assertLt(highTradeCost, carry + commitTradeCost);
+
+            uint256 balanceBefore = clearinghouse.balanceAssets(BOUNTY_TRADER);
+            uint256 poolBefore = pool.totalAssets();
+            uint64 nextIdBefore = router.nextCommitId();
+
+            // 1. Tight maxActionChargeAssets set to carry + commitTradeCost (and 1 atom below carry + highTradeCost)
+            // must revert in the tolerance band and roll back carry collection and custody locks.
+            OrderV3Types.OrderRequest memory tightAction = _openRequest(side, BOUNTY_SIZE, 250e6, targetPrice);
+            tightAction.bounds.maxActionChargeAssets = carry + commitTradeCost;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    carry + highTradeCost,
+                    carry + commitTradeCost
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightAction);
+            assertEq(clearinghouse.balanceAssets(BOUNTY_TRADER), balanceBefore, "carry rollback preserves balance");
+            assertEq(pool.totalAssets(), poolBefore, "carry rollback preserves pool assets");
+            assertEq(router.nextCommitId(), nextIdBefore);
+            assertEq(router.lifecycleBook().clientIntent(BOUNTY_TRADER, tightAction.clientOrderId).orderId, 0);
+
+            tightAction.bounds.maxActionChargeAssets = carry + highTradeCost - 1;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    carry + highTradeCost,
+                    carry + highTradeCost - 1
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightAction);
+
+            // 2. Tight maxGrossAccountDebitAssets set to carry + commitTradeCost + bounty (and 1 atom below
+            // carry + highTradeCost + bounty) must revert and roll back carry collection.
+            OrderV3Types.OrderRequest memory tightGross = _openRequest(side, BOUNTY_SIZE, 250e6, targetPrice);
+            tightGross.bounds.maxGrossAccountDebitAssets = carry + commitTradeCost + bounty;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    carry + highTradeCost + bounty,
+                    carry + commitTradeCost + bounty
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightGross);
+            assertEq(clearinghouse.balanceAssets(BOUNTY_TRADER), balanceBefore);
+            assertEq(pool.totalAssets(), poolBefore);
+            assertEq(router.nextCommitId(), nextIdBefore);
+
+            tightGross.bounds.maxGrossAccountDebitAssets = carry + highTradeCost + bounty - 1;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.GrossAccountDebit,
+                    carry + highTradeCost + bounty,
+                    carry + highTradeCost + bounty - 1
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightGross);
+
+            // 3. Exact inclusive bounds (carry + highTradeCost and carry + highTradeCost + bounty) commit and execute
+            // cleanly at highPrice.
+            OrderV3Types.OrderRequest memory validInc = _openRequest(side, BOUNTY_SIZE, 250e6, targetPrice);
+            validInc.bounds.maxActionChargeAssets = carry + highTradeCost;
+            validInc.bounds.maxGrossAccountDebitAssets = carry + highTradeCost + bounty;
+            vm.prank(BOUNTY_TRADER);
+            uint64 incId = router.commitOrder(validInc);
+            assertEq(router.lifecycleBook().pendingIntent(incId).commitment.carryCollectedAssets, carry);
+            vm.warp(vm.getBlockTimestamp() + 2);
+            vm.prank(BOUNTY_KEEPER);
+            OrderV3Types.ExecutionResult memory incRes = router.executeOrder(incId, _mockPythUpdateData(highPrice));
+            assertEq(uint8(incRes.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+
+            assertTrue(vm.revertToStateAndDelete(dirCheckpoint));
+        }
+    }
+
 }

@@ -63,9 +63,10 @@ Additional focused suites cover:
 - [OrderSettlementFloor.t.sol](spec/trader/OrderSettlementFloor.t.sol)::`testFuzz_WithdrawalFloorBothApis`:
   funded settlement-floor boundaries. Positive floors support isolated funded flat opens.
 - [OpenSlippageToleranceBand.t.sol](spec/trader/OpenSlippageToleranceBand.t.sol)::`test_BandRejectsEveryTightV3BoundAndPlannerMarginHeadroom`:
-  timelocked `minOpenSlippageToleranceBps` rejects tight `targetPrice`, every tight V3 `ExecutionBounds` field,
-  thin-margin planner failures, adverse-side increases, and stale-mark bypasses across `commitPrice * (1 ± tolBps)`,
-  while opposing opens behind a pending close are rejected unconditionally.
+  timelocked `minOpenSlippageToleranceBps` rejects tight `targetPrice`, every tight V3 `ExecutionBounds` field
+  (including recorded commitment carry on increases), thin-margin planner failures, adverse-side increases, and
+  stale-mark bypasses across `commitPrice * (1 ± tolBps)`, while opposing opens behind a pending close are rejected
+  unconditionally.
 - [OrderRouterOracleConfiguration.t.sol](spec/admin/OrderRouterOracleConfiguration.t.sol)::`test_OracleRotation_UsesPolicyFinalizedDuringOracleTimelock`:
   rotation preserves the current policy and leaves older config-pinned orders subject to their binding.
 - [CarryLpOwnership.t.sol](accounting/carry/CarryLpOwnership.t.sol)::`test_EntryPricesCollectedCarryButSharesHistoricalCarryCollectedAfterActivation`:

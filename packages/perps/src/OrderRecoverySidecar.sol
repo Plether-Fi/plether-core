@@ -49,10 +49,10 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
     }
 
     function validateOpenToleranceBand(
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 commitPrice,
-        uint256 executionBountyAssets
+        uint64 orderId,
+        CfdTypes.Side side,
+        uint256 targetPrice,
+        uint256 commitPrice
     ) external view delegated {
         IOrderRouterExecutionHost host = IOrderRouterExecutionHost(address(this));
         ICfdEngineCore engine = ICfdEngineCore(host.engine());
@@ -71,52 +71,30 @@ contract OrderRecoverySidecar is IOrderRouterErrors {
             highPrice = capPrice;
         }
 
-        if (request.side == CfdTypes.Side.LONG) {
-            if (request.targetPrice > lowPrice) {
+        if (side == CfdTypes.Side.LONG) {
+            if (targetPrice > lowPrice) {
                 revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(
-                    request.targetPrice, lowPrice
+                    targetPrice, lowPrice
                 );
             }
-        } else if (request.targetPrice < highPrice) {
-            revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(
-                request.targetPrice, highPrice
-            );
+        } else if (targetPrice < highPrice) {
+            revert ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__SlippageToleranceTooTight(targetPrice, highPrice);
         }
 
         ICfdOrderPolicyEvaluator evaluator = ICfdOrderPolicyEvaluator(host.policyEvaluator());
-        _assessOpenToleranceBand(evaluator, engine, account, request, executionBountyAssets, lowPrice, highPrice);
+        _assessOpenToleranceBand(evaluator, address(engine), orderId, lowPrice, highPrice);
     }
 
     function _assessOpenToleranceBand(
         ICfdOrderPolicyEvaluator evaluator,
-        ICfdEngineCore engine,
-        address account,
-        OrderV3Types.OrderRequest calldata request,
-        uint256 executionBountyAssets,
+        address engineAddress,
+        uint64 orderId,
         uint256 lowPrice,
         uint256 highPrice
     ) private view {
-        uint256 poolDepthAssets = IHousePool(engine.pool()).totalAssets();
-        CfdTypes.Order memory order = CfdTypes.Order({
-            account: account,
-            sizeDelta: request.sizeDelta,
-            marginDelta: request.marginDelta,
-            targetPrice: request.targetPrice,
-            commitTime: uint64(block.timestamp),
-            commitBlock: uint64(block.number),
-            orderId: 0,
-            side: request.side,
-            isClose: false
-        });
-        uint256 price = lowPrice;
-        for (uint256 i; i < 2; ++i) {
-            evaluator.assessOrder(
-                address(engine), order, address(0), price, poolDepthAssets, request.bounds, executionBountyAssets
-            );
-            if (highPrice == lowPrice) {
-                break;
-            }
-            price = highPrice;
+        evaluator.assessCommittedOrder(engineAddress, orderId, address(0), lowPrice);
+        if (highPrice != lowPrice) {
+            evaluator.assessCommittedOrder(engineAddress, orderId, address(0), highPrice);
         }
     }
 
