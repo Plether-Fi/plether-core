@@ -49,6 +49,10 @@ interface IOrderLifecycleEngineConfigView {
 
     function totalPositiveVpiAccruedAssets() external view returns (uint256);
 
+    function positionEntryCostAssetAtoms(
+        address account
+    ) external view returns (uint256);
+
 }
 
 /// @dev Common finalized-configuration version surface exposed by both immutable admin contracts.
@@ -144,6 +148,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         StoredExecutionBounds bounds;
         OrderV3Types.OrderTiming timing;
         uint128 reserveLots;
+        uint128 reserveClosePayoutAssets;
         uint64 reserveCutoff;
         CfdTypes.Side reserveSide;
         bool reservesClose;
@@ -164,6 +169,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     // remove old lots without touching the same relative slot in a later interval.
     uint256 private constant DEADLINE_LEVELS = 5;
     uint256 private constant CLOSE_RESERVES = type(uint256).max;
+    uint256 private constant CLOSE_PAYOUT_RESERVES = type(uint256).max - 1;
 
     struct ReserveWindow {
         uint64 latestDeadline;
@@ -197,6 +203,15 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     }
 
     /// @inheritdoc IOrderLifecycleBook
+    function unexpiredClosePayoutAssets() public view override returns (uint256 payoutAssets) {
+        ReserveWindow memory window = _closeReserveWindow;
+        if (window.pendingCount == 0 || block.timestamp > window.latestDeadline) {
+            return 0;
+        }
+        (payoutAssets,) = _unexpiredLots(CLOSE_PAYOUT_RESERVES, window.latestDeadline);
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
     function pendingOpenSkewRevertCode(
         CfdTypes.Side side,
         uint256 additionalSizeDelta,
@@ -211,7 +226,8 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
             pendingSame = isLong ? openLong : openShort;
             closingOpp = isLong ? closeShort : closeLong;
         }
-        if (pendingSame == 0 && closingOpp == 0) {
+        uint256 pendingClosePayout = unexpiredClosePayoutAssets();
+        if (pendingSame == 0 && closingOpp == 0 && pendingClosePayout == 0) {
             return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
         }
         uint256 projectedSkewLots;
@@ -234,14 +250,16 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         if (price != 0 && projectedSkewLots > type(uint256).max / price) {
             return uint8(CfdEnginePlanTypes.OpenRevertCode.NUMERIC_DOMAIN_EXCEEDED);
         }
-        return projectedSkewLots * price > _currentMaxSkewAssets()
+        return projectedSkewLots * price > _currentMaxSkewAssets(pendingClosePayout)
             ? uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
             : uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
     }
 
-    function _currentMaxSkewAssets() private view returns (uint256) {
+    function _currentMaxSkewAssets(
+        uint256 pendingClosePayoutAssets
+    ) private view returns (uint256) {
         uint256 netDepth = PositionRiskAccountingLib.computeNetPoolDepthAssets(
-            IHousePool(HOUSE_POOL).totalAssets(),
+            Math.saturatingSub(IHousePool(HOUSE_POOL).totalAssets(), pendingClosePayoutAssets),
             IOrderLifecycleEngineConfigView(ENGINE).totalTraderClaimBalanceAssets(),
             IOrderLifecycleEngineConfigView(ENGINE).totalPositiveVpiAccruedAssets()
         );
@@ -320,6 +338,59 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
             window.latestDeadline = deadline;
         }
         _updateReserveLots(group, request.side, pending.reserveLots, deadline, true);
+        if (request.isClose) {
+            uint128 closePayout = _pendingClosePayoutAssets(pending.account, request.side, lots);
+            if (closePayout != 0) {
+                pending.reserveClosePayoutAssets = closePayout;
+                _updateReserveLots(CLOSE_PAYOUT_RESERVES, CfdTypes.Side.LONG, closePayout, deadline, true);
+            }
+        }
+    }
+
+    function _pendingClosePayoutAssets(
+        address account,
+        CfdTypes.Side side,
+        uint256 closeLots
+    ) private view returns (uint128) {
+        if (ENGINE.code.length == 0) {
+            return 0;
+        }
+        (bool ok, bytes memory data) = ENGINE.staticcall(abi.encodeCall(ICfdEngineCore.positions, (account)));
+        if (!ok || data.length < 224) {
+            return 0;
+        }
+        (uint256 posSize,,,, CfdTypes.Side posSide,,) =
+            abi.decode(data, (uint256, uint256, uint256, uint256, CfdTypes.Side, uint64, int256));
+        ICfdEngineCore engine = ICfdEngineCore(ENGINE);
+        uint256 posLots = posSize / CfdTypes.SIZE_QUANTUM;
+        if (posLots == 0 || posSide != side) {
+            return 0;
+        }
+        uint256 lots = closeLots > posLots ? posLots : closeLots;
+        uint256 mark = engine.lastMarkPrice();
+        if (mark == 0) {
+            return 0;
+        }
+        uint256 capPrice = engine.CAP_PRICE();
+        if (mark > capPrice) {
+            mark = capPrice;
+        }
+        uint256 entryCost = IOrderLifecycleEngineConfigView(ENGINE).positionEntryCostAssetAtoms(account);
+        uint256 tolBps = engine.minOpenSlippageToleranceBps();
+        uint256 payout;
+        if (side == CfdTypes.Side.LONG) {
+            uint256 lowPrice = (mark * (10_000 - tolBps)) / 10_000;
+            uint256 closeEntry = Math.ceilDiv(entryCost * lots, posLots);
+            payout = Math.saturatingSub(closeEntry, lots * lowPrice);
+        } else {
+            uint256 highPrice = (mark * (10_000 + tolBps) + 9999) / 10_000;
+            if (highPrice > capPrice) {
+                highPrice = capPrice;
+            }
+            uint256 closeEntry = (entryCost * lots) / posLots;
+            payout = Math.saturatingSub(lots * highPrice, closeEntry);
+        }
+        return SafeCast.toUint128(payout);
     }
 
     modifier onlyRouter() {
@@ -546,7 +617,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         effects.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
         effects.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
         _recordCommitment(orderId, effects);
-        pending.commitMaxSkewAssets = _currentMaxSkewAssets();
+        pending.commitMaxSkewAssets = _currentMaxSkewAssets(0);
     }
 
     function recordCommitment(
@@ -686,6 +757,15 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
             if (pending.reservesClose) {
                 group = CLOSE_RESERVES;
                 --_closeReserveWindow.pendingCount;
+                if (pending.reserveClosePayoutAssets != 0) {
+                    _updateReserveLots(
+                        CLOSE_PAYOUT_RESERVES,
+                        CfdTypes.Side.LONG,
+                        pending.reserveClosePayoutAssets,
+                        pending.timing.executionDeadline,
+                        false
+                    );
+                }
             } else if (pending.reserveCutoff == _openReserveWindow.riskOffCutoff) {
                 --_openReserveWindow.pendingCount;
             }

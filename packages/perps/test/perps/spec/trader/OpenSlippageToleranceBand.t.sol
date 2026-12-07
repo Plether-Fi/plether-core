@@ -10,6 +10,7 @@ import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
 import {ICfdEngineAdminHost} from "@plether/perps/interfaces/ICfdEngineAdminHost.sol";
 import {ICfdEngineTypes} from "@plether/perps/interfaces/ICfdEngineTypes.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
+import {IOrderRouterAdminHost} from "@plether/perps/interfaces/IOrderRouterAdminHost.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 
 /// @notice Open/increase commits honor `minOpenSlippageToleranceBps` across targetPrice, V3 bounds, and planner margin.
@@ -1037,17 +1038,21 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         _fundTrader(BOUNTY_TRADER, 50_000e6);
         _fundTrader(BOUNTY_OTHER, 50_000e6);
 
-        // Queue a Junior LP deposit BEFORE the 72h config warp so it is matured when the open commits.
-        uint256 lpDepositAssets = 500_000e6;
-        settlementToken.mint(BOUNTY_OTHER, lpDepositAssets);
-        vm.startPrank(BOUNTY_OTHER);
-        settlementToken.approve(address(juniorVault), lpDepositAssets);
-        juniorVault.requestDeposit(lpDepositAssets, BOUNTY_OTHER, BOUNTY_OTHER);
-        vm.stopPrank();
+        {
+            uint256 cp = vm.snapshotState();
+            // Queue a Junior LP deposit BEFORE the 72h config warp so it is matured when the open commits.
+            uint256 lpDepositAssets = 500_000e6;
+            settlementToken.mint(BOUNTY_OTHER, lpDepositAssets);
+            vm.startPrank(BOUNTY_OTHER);
+            settlementToken.approve(address(juniorVault), lpDepositAssets);
+            juniorVault.requestDeposit(lpDepositAssets, BOUNTY_OTHER, BOUNTY_OTHER);
+            vm.stopPrank();
 
-        _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
+            _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
+            _assertLpDepositDoesNotLoosenSkewCap(lpDepositAssets);
+            assertTrue(vm.revertToStateAndDelete(cp));
+        }
 
-        _assertLpDepositDoesNotLoosenSkewCap(lpDepositAssets);
         _assertDepthDropStillTightensSkewCap();
     }
 
@@ -1093,9 +1098,10 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
 
     function _assertDepthDropStillTightensSkewCap() private {
         uint256 cp = vm.snapshotState();
+        _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
         (, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
 
-        // BOUNTY_OTHER opens a 10k LONG at 1.80 so closing at 1.00 pays ~8k profit from HousePool, dropping live depth.
+        // BOUNTY_OTHER opens 10k LONG at 1.80 and queues a close at 1.00 (~8k reserved payout).
         _open(BOUNTY_OTHER, CfdTypes.Side.LONG, 10_000e18, 20_000e6, 180_000_000);
         router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
 
@@ -1106,24 +1112,504 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
             closeId = router.commitOrder(closeReq);
         }
 
-        uint256 commitDepth = pool.totalAssets();
+        uint256 reservedPayout = router.lifecycleBook().unexpiredClosePayoutAssets();
+        uint256 expectedPostCloseDepth = pool.totalAssets() - reservedPayout;
         uint64 openId;
         {
-            uint256 bandCapSize = (Math.mulDiv(commitDepth, 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
+            uint256 bandCapSize =
+                (Math.mulDiv(expectedPostCloseDepth, 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
             OrderV3Types.OrderRequest memory shortReq =
                 _openRequest(CfdTypes.Side.SHORT, bandCapSize, 15_000e6, highPrice);
             vm.prank(BOUNTY_TRADER);
             openId = router.commitOrder(shortReq);
         }
 
+        // Price drops to 0.50 when closeId settles, paying ~13k out of HousePool (5k beyond commit reserve).
         vm.warp(vm.getBlockTimestamp() + 2);
-        _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
-        assertLt(pool.totalAssets(), commitDepth);
+        _bountyExecute(closeId, 50_000_000, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+        assertLt(pool.totalAssets(), expectedPostCloseDepth);
 
         OrderV3Types.OrderReceipt memory receipt =
             _bountyExecute(openId, highPrice, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Failed);
         assertEq(uint8(receipt.reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
         assertEq(receipt.failure.code, uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH));
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function test_CreditedCloseCannotBypassPostPositionSizeBound() public {
+        _fundTrader(BOUNTY_TRADER, 50_000e6);
+
+        for (uint256 mode; mode < 2; ++mode) {
+            uint256 cp = vm.snapshotState();
+            uint256 tolBps = mode == 0 ? 0 : TOLERANCE_BPS;
+            // Propose both configs together in one 72h timelock warp so the test stays inside weekday market hours.
+            IOrderRouterAdminHost.RouterConfig memory rCfg = _routerConfig();
+            rCfg.maxPendingOrders = 5;
+            routerAdmin.proposeRouterConfig(rCfg);
+            if (tolBps != 0) {
+                ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+                cfg.minOpenSlippageToleranceBps = tolBps;
+                engineAdmin.proposeRiskConfig(cfg);
+            }
+            vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+            routerAdmin.finalizeRouterConfig();
+            if (tolBps != 0) {
+                engineAdmin.finalizeRiskConfig();
+            }
+            router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+            _assertCreditedCloseNoPostSizeCredit(tolBps);
+            assertTrue(vm.revertToStateAndDelete(cp));
+        }
+    }
+
+    function _assertCreditedCloseNoPostSizeCredit(
+        uint256 tolBps
+    ) private {
+        uint256 liveSize = 10_000e18;
+        uint256 smallSize = 1100e18;
+        uint256 bigSize = 50_000e18;
+        (uint256 lowPrice,) = _bandEdges(BOUNTY_PRICE, tolBps);
+        uint256 target = tolBps == 0 ? 1 : lowPrice;
+
+        _open(BOUNTY_TRADER, CfdTypes.Side.LONG, liveSize, 500e6, BOUNTY_PRICE);
+
+        // Queue C (full close of live LONG) and A (small LONG open).
+        OrderV3Types.OrderRequest memory closeReq = _bountyRequest(CfdTypes.Side.LONG, true, liveSize, 0);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(closeReq);
+
+        OrderV3Types.OrderRequest memory openA = _openRequest(CfdTypes.Side.LONG, smallSize, 200e6, target);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(openA);
+
+        // B with maxPostPositionSize = liveSize + bigSize must revert because C may fail while A fills.
+        OrderV3Types.OrderRequest memory openB = _openRequest(CfdTypes.Side.LONG, bigSize, 5000e6, target);
+        openB.bounds.maxPostPositionSize = liveSize + bigSize;
+        vm.expectRevert(IOrderRouterErrors.OrderRouter__ImpossibleExecutionRequest.selector);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(openB);
+
+        // Raising maxPostPositionSize to cover liveSize + smallSize + bigSize commits cleanly.
+        openB.bounds.maxPostPositionSize = liveSize + smallSize + bigSize;
+        vm.prank(BOUNTY_TRADER);
+        uint64 bId = router.commitOrder(openB);
+        assertGt(bId, 0);
+    }
+
+    function test_PendingQueueVpiShiftEnforcedInOpenToleranceBand() public {
+        _fundTrader(BOUNTY_TRADER, 100_000e6);
+        _fundTrader(BOUNTY_OTHER, 100_000e6);
+
+        ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+        cfg.riskParams.vpiFactor = 0.01e18;
+        cfg.riskParams.maxSkewRatio = 0.4e18;
+        cfg.minOpenSlippageToleranceBps = TOLERANCE_BPS;
+        engineAdmin.proposeRiskConfig(cfg);
+        vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+        engineAdmin.finalizeRiskConfig();
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        _assertPendingSameSideOpenVpiShiftBlocked();
+        _assertPendingOpposingCloseVpiShiftBlocked();
+    }
+
+    struct VpiShiftProbe {
+        uint256 lowPrice;
+        uint256 highPrice;
+        uint256 liveHighCharge;
+        uint256 shiftedHighCharge;
+        uint256 bounty;
+        uint256 minMarginLive;
+        uint256 minMarginShifted;
+    }
+
+    function _assertPendingSameSideOpenVpiShiftBlocked() private {
+        uint256 cp = vm.snapshotState();
+        uint256 zSize = 150_000e18;
+        uint256 xSize = 200_000e18;
+        uint256 xMargin = 10_000e6;
+        VpiShiftProbe memory p = _probePendingOpenVpiShift(zSize, xSize, xMargin);
+        assertGt(p.shiftedHighCharge, p.liveHighCharge);
+
+        // Queue Z on BOUNTY_OTHER (separate account, works even with maxPendingOrders == 1).
+        OrderV3Types.OrderRequest memory zReq = _openRequest(CfdTypes.Side.LONG, zSize, 10_000e6, p.lowPrice);
+        vm.prank(BOUNTY_OTHER);
+        uint64 zId = router.commitOrder(zReq);
+
+        // 1. Tight maxActionChargeAssets passes live OI (`liveHighCharge`) but reverts at shifted OI (`shiftedHighCharge`).
+        OrderV3Types.OrderRequest memory tightAction = _openRequest(CfdTypes.Side.LONG, xSize, xMargin, p.lowPrice);
+        tightAction.bounds.maxActionChargeAssets = p.shiftedHighCharge - 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                OrderV3Types.ConstraintKind.ActionCharge,
+                p.shiftedHighCharge,
+                p.shiftedHighCharge - 1
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(tightAction);
+
+        // 2. Tight maxGrossAccountDebitAssets likewise reverts at shifted OI.
+        OrderV3Types.OrderRequest memory tightGross = _openRequest(CfdTypes.Side.LONG, xSize, xMargin, p.lowPrice);
+        tightGross.bounds.maxGrossAccountDebitAssets = p.shiftedHighCharge + p.bounty - 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                OrderV3Types.ConstraintKind.GrossAccountDebit,
+                p.shiftedHighCharge + p.bounty,
+                p.shiftedHighCharge + p.bounty - 1
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(tightGross);
+
+        // 3. Even with no custom bounds, bare marginDelta passing live OI but below shifted OI reverts INSUFFICIENT_INITIAL_MARGIN.
+        assertGt(p.minMarginShifted, p.minMarginLive);
+        OrderV3Types.OrderRequest memory thinMargin =
+            _openRequest(CfdTypes.Side.LONG, xSize, p.minMarginShifted - 1, p.lowPrice);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ICfdEngineTypes.CfdEngine__TypedOrderFailure.selector,
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.UserInvalid,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN),
+                false
+            )
+        );
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(thinMargin);
+
+        // 4. Inclusive shifted bounds commit and execute cleanly after Z fills at highPrice.
+        OrderV3Types.OrderRequest memory validX =
+            _openRequest(CfdTypes.Side.LONG, xSize, p.minMarginShifted, p.lowPrice);
+        validX.bounds.maxActionChargeAssets = p.shiftedHighCharge;
+        validX.bounds.maxGrossAccountDebitAssets = p.shiftedHighCharge + p.bounty;
+        vm.prank(BOUNTY_TRADER);
+        uint64 xId = router.commitOrder(validX);
+
+        vm.warp(vm.getBlockTimestamp() + 2);
+        bytes[] memory update = _mockPythUpdateData(p.highPrice);
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(zId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(xId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function _probePendingOpenVpiShift(
+        uint256 zSize,
+        uint256 xSize,
+        uint256 xMargin
+    ) private returns (VpiShiftProbe memory p) {
+        (p.lowPrice, p.highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+        uint256 snap = vm.snapshotState();
+        OrderV3Types.OrderRequest memory xReq = _openRequest(CfdTypes.Side.LONG, xSize, xMargin, p.lowPrice);
+        vm.prank(BOUNTY_TRADER);
+        uint64 xId = router.commitOrder(xReq);
+        p.bounty = router.lifecycleBook().pendingIntent(xId).executionBountyAssets;
+        OrderV3Types.ExecutionAssessment memory liveA =
+            policyEvaluator.assessCommittedOrder(address(engine), xId, address(0), p.highPrice);
+        OrderV3Types.ExecutionAssessment memory shiftA =
+            policyEvaluator.assessCommittedOpenWithPendingShift(address(engine), xId, p.highPrice, zSize, 0, 0);
+        p.liveHighCharge = liveA.actionChargeAssessedAssets;
+        p.shiftedHighCharge = shiftA.actionChargeAssessedAssets;
+        CfdTypes.RiskParams memory rp = _engineRiskConfig().riskParams;
+        uint256 reserve = Math.max((liveA.executionNotionalAssets * rp.bountyBps) / 10_000, rp.minBountyAssets);
+        uint256 initReq = Math.max((liveA.executionNotionalAssets * rp.initMarginBps) / 10_000, rp.minBountyAssets);
+        p.minMarginLive = p.liveHighCharge + reserve + initReq + 1;
+        p.minMarginShifted = p.shiftedHighCharge + reserve + initReq + 1;
+        assertTrue(vm.revertToStateAndDelete(snap));
+    }
+
+    function _assertPendingOpposingCloseVpiShiftBlocked() private {
+        uint256 cp = vm.snapshotState();
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+
+        // BOUNTY_OTHER holds a live SHORT and queues its full close; LONG open X must price VPI without that SHORT.
+        _open(BOUNTY_OTHER, CfdTypes.Side.SHORT, 150_000e18, 10_000e6, BOUNTY_PRICE);
+
+        uint64 closeId;
+        {
+            OrderV3Types.OrderRequest memory closeOpp = _bountyRequest(CfdTypes.Side.SHORT, true, 150_000e18, 0);
+            vm.prank(BOUNTY_OTHER);
+            closeId = router.commitOrder(closeOpp);
+        }
+
+        uint256 shiftedHighCharge;
+        {
+            uint256 snap = vm.snapshotState();
+            uint256 closePayout = router.lifecycleBook().unexpiredClosePayoutAssets();
+            OrderV3Types.OrderRequest memory xReq = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 probeId = router.commitOrder(xReq);
+            uint256 liveHighCharge =
+                policyEvaluator.assessCommittedOrder(address(engine), probeId, address(0), highPrice)
+            .actionChargeAssessedAssets;
+            shiftedHighCharge =
+            policyEvaluator.assessCommittedOpenWithPendingShift(
+                address(engine), probeId, highPrice, 0, 150_000e18, closePayout
+            )
+            .actionChargeAssessedAssets;
+            assertGt(shiftedHighCharge, liveHighCharge);
+            assertTrue(vm.revertToStateAndDelete(snap));
+        }
+
+        {
+            OrderV3Types.OrderRequest memory tightX = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            tightX.bounds.maxActionChargeAssets = shiftedHighCharge - 1;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    shiftedHighCharge,
+                    shiftedHighCharge - 1
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightX);
+        }
+
+        uint64 xId;
+        {
+            OrderV3Types.OrderRequest memory validX = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            validX.bounds.maxActionChargeAssets = shiftedHighCharge;
+            vm.prank(BOUNTY_TRADER);
+            xId = router.commitOrder(validX);
+        }
+
+        vm.warp(vm.getBlockTimestamp() + 2);
+        bytes[] memory update = _mockPythUpdateData(highPrice);
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(closeId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(xId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function test_StackedSameAccountOpenRejectsTightPostPositionBoundsUnderBand() public {
+        _fundTrader(BOUNTY_TRADER, 50_000e6);
+        _setToleranceBps(TOLERANCE_BPS);
+        (uint256 lowPrice,) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+
+        // Queue open A on BOUNTY_TRADER.
+        OrderV3Types.OrderRequest memory openA = _openRequest(CfdTypes.Side.LONG, 20_000e18, 1000e6, lowPrice);
+        vm.prank(BOUNTY_TRADER);
+        uint64 aId = router.commitOrder(openA);
+
+        // Stacking open B behind live pending A with tight maxPostLeverageBps or minPostPositionEquityAssets reverts.
+        OrderV3Types.OrderRequest memory tightLev = _openRequest(CfdTypes.Side.LONG, 50_000e18, 5000e6, lowPrice);
+        tightLev.bounds.maxPostLeverageBps = 200_000;
+        vm.expectRevert(IOrderRouterErrors.OrderRouter__ImpossibleExecutionRequest.selector);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(tightLev);
+
+        OrderV3Types.OrderRequest memory tightEq = _openRequest(CfdTypes.Side.LONG, 50_000e18, 5000e6, lowPrice);
+        tightEq.bounds.minPostPositionEquityAssets = 100e6;
+        vm.expectRevert(IOrderRouterErrors.OrderRouter__ImpossibleExecutionRequest.selector);
+        vm.prank(BOUNTY_TRADER);
+        router.commitOrder(tightEq);
+
+        // Neutral post-position bounds commit cleanly behind A.
+        uint256 cp = vm.snapshotState();
+        OrderV3Types.OrderRequest memory neutralB = _openRequest(CfdTypes.Side.LONG, 50_000e18, 5000e6, lowPrice);
+        vm.prank(BOUNTY_TRADER);
+        uint64 bId = router.commitOrder(neutralB);
+        vm.warp(vm.getBlockTimestamp() + 2);
+        bytes[] memory update = _mockPythUpdateData(BOUNTY_PRICE);
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(aId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(bId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        assertTrue(vm.revertToStateAndDelete(cp));
+
+        // Once A expires (no longer live pending), tight post-position bounds are accepted again.
+        vm.warp(router.lifecycleBook().orderTiming(aId).executionDeadline + 1);
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+        OrderV3Types.OrderRequest memory afterExpiry = _openRequest(CfdTypes.Side.LONG, 50_000e18, 5000e6, lowPrice);
+        afterExpiry.bounds.maxPostLeverageBps = 200_000;
+        afterExpiry.bounds.minPostPositionEquityAssets = 100e6;
+        vm.prank(BOUNTY_TRADER);
+        uint64 cId = router.commitOrder(afterExpiry);
+        assertGt(cId, aId);
+    }
+
+    function test_PendingWinningClosePayoutAndNonMidpointSolvencyEnforced() public {
+        _fundTrader(BOUNTY_TRADER, 200_000e6);
+        _fundTrader(BOUNTY_OTHER, 200_000e6);
+
+        _assertWinningClosePayoutBlocksPreCloseSkewCap();
+        _assertWinningClosePayoutEnforcedInOpenVpiBand();
+        _assertNonMidpointPendingShortMaxProfitEnforcesSolvency();
+    }
+
+    function _assertWinningClosePayoutBlocksPreCloseSkewCap() private {
+        uint256 cp = vm.snapshotState();
+        _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
+        (, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+
+        // BOUNTY_OTHER opens 10k LONG at 1.80, then mark falls to 1.00 (~8k unrealized profit).
+        _open(BOUNTY_OTHER, CfdTypes.Side.LONG, 10_000e18, 20_000e6, 180_000_000);
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        uint64 closeId;
+        {
+            OrderV3Types.OrderRequest memory closeReq = _bountyRequest(CfdTypes.Side.LONG, true, 10_000e18, 0);
+            vm.prank(BOUNTY_OTHER);
+            closeId = router.commitOrder(closeReq);
+        }
+        uint256 reservedPayout = router.lifecycleBook().unexpiredClosePayoutAssets();
+        assertGt(reservedPayout, 8000e6);
+
+        // Sizing to the pre-close skew cap must revert SKEW_TOO_HIGH at commit.
+        {
+            uint256 preCloseCapSize =
+                (Math.mulDiv(pool.totalAssets(), 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
+            OrderV3Types.OrderRequest memory overCap =
+                _openRequest(CfdTypes.Side.SHORT, preCloseCapSize, 15_000e6, highPrice);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH)
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(overCap);
+        }
+
+        // Sizing within post-payout depth commits and executes cleanly after closeId, clearing the payout reserve.
+        uint64 openId;
+        {
+            uint256 postPayoutCapSize =
+                (Math.mulDiv(pool.totalAssets() - reservedPayout, 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
+            OrderV3Types.OrderRequest memory safeShort =
+                _openRequest(CfdTypes.Side.SHORT, postPayoutCapSize, 15_000e6, highPrice);
+            vm.prank(BOUNTY_TRADER);
+            openId = router.commitOrder(safeShort);
+        }
+
+        vm.warp(vm.getBlockTimestamp() + 2);
+        _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+        assertEq(router.lifecycleBook().unexpiredClosePayoutAssets(), 0);
+        _bountyExecute(openId, highPrice, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function _assertWinningClosePayoutEnforcedInOpenVpiBand() private {
+        uint256 cp = vm.snapshotState();
+        {
+            ICfdEngineAdminHost.EngineRiskConfig memory cfg = _engineRiskConfig();
+            cfg.riskParams.vpiFactor = 0.01e18;
+            cfg.riskParams.maxSkewRatio = 0.4e18;
+            cfg.minOpenSlippageToleranceBps = TOLERANCE_BPS;
+            engineAdmin.proposeRiskConfig(cfg);
+            vm.warp(vm.getBlockTimestamp() + 72 hours + 1);
+            engineAdmin.finalizeRiskConfig();
+            router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+        }
+
+        // BOUNTY_OTHER opens 150k SHORT at 0.50; when mark rises to 1.00 it sits on ~75k profit (~7.5% of pool).
+        _open(BOUNTY_OTHER, CfdTypes.Side.SHORT, 150_000e18, 20_000e6, 50_000_000);
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        uint64 closeId;
+        {
+            OrderV3Types.OrderRequest memory closeReq = _bountyRequest(CfdTypes.Side.SHORT, true, 150_000e18, 0);
+            vm.prank(BOUNTY_OTHER);
+            closeId = router.commitOrder(closeReq);
+        }
+        uint256 reservedPayout = router.lifecycleBook().unexpiredClosePayoutAssets();
+        assertGt(reservedPayout, 75_000e6);
+
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+        uint256 oiOnlyCharge;
+        uint256 payoutAdjustedCharge;
+        {
+            uint256 snap = vm.snapshotState();
+            OrderV3Types.OrderRequest memory probeReq = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 probeId = router.commitOrder(probeReq);
+            oiOnlyCharge =
+            policyEvaluator.assessCommittedOpenWithPendingShift(address(engine), probeId, highPrice, 0, 150_000e18, 0)
+            .actionChargeAssessedAssets;
+            payoutAdjustedCharge =
+            policyEvaluator.assessCommittedOpenWithPendingShift(
+                address(engine), probeId, highPrice, 0, 150_000e18, reservedPayout
+            )
+            .actionChargeAssessedAssets;
+            assertTrue(vm.revertToStateAndDelete(snap));
+        }
+        assertGt(payoutAdjustedCharge, oiOnlyCharge);
+
+        // An open whose maxActionChargeAssets passes OI-only shift (`oiOnlyCharge`) or falls 1 atom below
+        // `payoutAdjustedCharge` must revert under the payout-adjusted band check.
+        {
+            OrderV3Types.OrderRequest memory tightX = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            tightX.bounds.maxActionChargeAssets = oiOnlyCharge;
+            vm.expectRevert();
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightX);
+
+            tightX.bounds.maxActionChargeAssets = payoutAdjustedCharge - 1;
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdOrderPolicyEvaluator.CfdOrderPolicyEvaluator__ConstraintViolation.selector,
+                    OrderV3Types.ConstraintKind.ActionCharge,
+                    payoutAdjustedCharge,
+                    payoutAdjustedCharge - 1
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(tightX);
+        }
+
+        // Accepting the payout-adjusted bound commits and executes cleanly after closeId drains pool depth.
+        uint64 xId;
+        {
+            OrderV3Types.OrderRequest memory validX = _openRequest(CfdTypes.Side.LONG, 200_000e18, 10_000e6, lowPrice);
+            validX.bounds.maxActionChargeAssets = payoutAdjustedCharge;
+            vm.prank(BOUNTY_TRADER);
+            xId = router.commitOrder(validX);
+        }
+        vm.warp(vm.getBlockTimestamp() + 2);
+        bytes[] memory update = _mockPythUpdateData(BOUNTY_PRICE);
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(closeId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        vm.prank(BOUNTY_KEEPER);
+        assertEq(uint8(router.executeOrder(xId, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
+    function _assertNonMidpointPendingShortMaxProfitEnforcesSolvency() private {
+        uint256 cp = vm.snapshotState();
+        _setSkewAndTolerance(1e18, TOLERANCE_BPS);
+
+        // At mark = 0.40 (CAP_PRICE = 2.00), SHORT maxProfit = 1.60 * size whereas LONG maxProfit = 0.40 * size.
+        uint256 lowMark = 40_000_000;
+        router.updateMarkPrice(_mockPythUpdateData(lowMark));
+        (, uint256 highPrice) = _bandEdges(lowMark, TOLERANCE_BPS);
+
+        // Queue 350k SHORT (~560k maxProfit) on BOUNTY_OTHER; a second 350k SHORT (~560k maxProfit, total ~1.12M > 1M
+        // pool) must revert SOLVENCY_EXCEEDED even though 0.40 * 700k = 280k would be well under 1M.
+        {
+            OrderV3Types.OrderRequest memory firstShort =
+                _openRequest(CfdTypes.Side.SHORT, 350_000e18, 50_000e6, highPrice);
+            vm.prank(BOUNTY_OTHER);
+            router.commitOrder(firstShort);
+        }
+        {
+            OrderV3Types.OrderRequest memory secondShort =
+                _openRequest(CfdTypes.Side.SHORT, 350_000e18, 50_000e6, highPrice);
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    ICfdEngineTypes.CfdEngine__TypedOrderFailure.selector,
+                    CfdEnginePlanTypes.ExecutionFailurePolicyCategory.ProtocolStateInvalidated,
+                    uint8(CfdEnginePlanTypes.OpenRevertCode.SOLVENCY_EXCEEDED),
+                    false
+                )
+            );
+            vm.prank(BOUNTY_TRADER);
+            router.commitOrder(secondShort);
+        }
         assertTrue(vm.revertToStateAndDelete(cp));
     }
 
