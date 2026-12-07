@@ -33,7 +33,9 @@ contract PartialCloseAdmissionPropertyTest is BasePerpTest {
         uint256 totalPriceLoss = lots * 2e6;
         uint256 margin = totalPriceLoss + residualRequirement + lots * (isShort ? 168_000 : 112_000);
         if (aboveBoundary) {
-            margin++;
+            // Partial closes fund their execution fee strictly from released position margin, so headroom must cover
+            // the 4 bps fee while leaving the residual exactly one atom above maintenance.
+            margin += (closedLots * mark * 4) / 10_000 + 1;
         }
         CfdTypes.Side side = isShort ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
         _fundTrader(ACCOUNT, margin + 1000e6);
@@ -59,15 +61,30 @@ contract PartialCloseAdmissionPropertyTest is BasePerpTest {
 
     function test_RealClaimBacksOtherwiseUnhealthyPartialClose() public {
         _createClaim();
-        // After the $3.20 fee, all supplied margin becomes reserve. The independently known $995.60 claim, rather than
-        // PnL pledge, admits the $8000 position and supports its $4000 partial remainder.
+        // After the $3.20 fee, all supplied margin becomes reserve. With zero PnL pledge, a partial close cannot fund
+        // its $1.60 execution fee from free settlement and rejects with PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE.
         _open(ACCOUNT, CfdTypes.Side.LONG, 100 * CfdTypes.SIZE_QUANTUM, 11_200_000, 80_000_000);
         assertEq(clearinghouse.pnlPledgeAssets(ACCOUNT), 0);
         assertEq(engine.traderClaimBalanceAssets(ACCOUNT), 995_600_000);
+        uint256 depth = pool.totalAssets();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ICfdEngineTypes.CfdEngine__TypedOrderFailure.selector,
+                CfdEnginePlanTypes.ExecutionFailurePolicyCategory.UserInvalid,
+                uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE),
+                true
+            )
+        );
+        _close(ACCOUNT, CfdTypes.Side.LONG, 50 * CfdTypes.SIZE_QUANTUM, 80_000_000, depth);
+
+        // Adding $3.20 of ordinary pledge lets the 50% partial close unlock $1.60 for its fee while leaving only
+        // $1.60 of pledge (far below the $40 residual requirement), so the $995.60 claim still backs the remainder.
+        vm.prank(ACCOUNT);
+        engine.addMargin(ACCOUNT, 3_200_000);
         _close(ACCOUNT, CfdTypes.Side.LONG, 50 * CfdTypes.SIZE_QUANTUM, 80_000_000);
         (uint256 size, uint256 pledge,,,,,) = engine.positions(ACCOUNT);
         assertEq(size, 50 * CfdTypes.SIZE_QUANTUM);
-        assertEq(pledge, 0);
+        assertEq(pledge, 1_600_000);
         assertEq(engine.positionEntryCostAssetAtoms(ACCOUNT), 4000e6);
         assertEq(engine.traderClaimBalanceAssets(ACCOUNT), 995_600_000);
         assertGt(

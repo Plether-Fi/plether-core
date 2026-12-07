@@ -224,7 +224,8 @@ contract PerpMixedPendingOrdersTest is BasePerpTest {
 
     function test_FullCloseConsumesQueuedMarginsInFifoAndLaterOrdersFailExactly() public {
         handler.exerciseQueuedMarginFullClose();
-        assertGt(handler.pendingMarginConsumed(), 1e6);
+        assertEq(handler.pendingMarginConsumed(), 0);
+        assertGt(handler.waivedActionCharges(), 0);
         assertEq(handler.orders().liveCount(), 0);
         handler.assertModel();
     }

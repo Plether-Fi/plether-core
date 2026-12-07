@@ -108,6 +108,18 @@ contract CfdEngineSettlementSidecar is ICfdEngineSettlementSidecar {
         _requireWithdrawPositionHealthy(engine, host, account, price);
     }
 
+    /// @inheritdoc ICfdEngineSettlementSidecar
+    function queuedExitOpenRevertCode(
+        address account
+    ) external view returns (uint8) {
+        ICfdEngineAccountActionView engine = ICfdEngineAccountActionView(ENGINE);
+        CfdTypes.Position memory pos = _loadPosition(engine, account);
+        if (pos.size == 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
+        }
+        return _positionHealthRevertCode(engine, ICfdEngineSettlementHost(ENGINE), pos, account, engine.lastMarkPrice());
+    }
+
     function _requireWithdrawPositionHealthy(
         ICfdEngineAccountActionView engine,
         ICfdEngineSettlementHost host,
@@ -115,17 +127,33 @@ contract CfdEngineSettlementSidecar is ICfdEngineSettlementSidecar {
         uint256 price
     ) private view {
         CfdTypes.Position memory pos = _loadPosition(engine, account);
-        if (engine.unsettledCarryAssets(account) != 0) {
+        if (_positionHealthRevertCode(engine, host, pos, account, price) != uint8(CfdEnginePlanTypes.OpenRevertCode.OK))
+        {
             revert ICfdEngineTypes.CfdEngine__WithdrawBlockedByOpenPosition();
+        }
+    }
+
+    function _positionHealthRevertCode(
+        ICfdEngineAccountActionView engine,
+        ICfdEngineSettlementHost host,
+        CfdTypes.Position memory pos,
+        address account,
+        uint256 price
+    ) private view returns (uint8) {
+        if (engine.unsettledCarryAssets(account) != 0) {
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.MARGIN_DRAINED_BY_FEES);
         }
         IMarginClearinghouse clearinghouse = IMarginClearinghouse(host.clearinghouse());
         if (clearinghouse.vpiRebateReserveAssets(account) < _negativeVpiReserveTarget(pos.vpiAccrued)) {
-            revert ICfdEngineTypes.CfdEngine__WithdrawBlockedByOpenPosition();
+            return uint8(CfdEnginePlanTypes.OpenRevertCode.VPI_REBATE_RESERVE_UNFUNDED);
         }
-        uint256 reachableAssets = clearinghouse.pnlPledgeAssets(account) + engine.traderClaimBalanceAssets(account);
-        if (_withdrawPositionLiquidatable(engine, pos, account, price, reachableAssets)) {
-            revert ICfdEngineTypes.CfdEngine__WithdrawBlockedByOpenPosition();
+        if (price != 0) {
+            uint256 reachableAssets = clearinghouse.pnlPledgeAssets(account) + engine.traderClaimBalanceAssets(account);
+            if (_withdrawPositionLiquidatable(engine, pos, account, price, reachableAssets)) {
+                return uint8(CfdEnginePlanTypes.OpenRevertCode.INSUFFICIENT_INITIAL_MARGIN);
+            }
         }
+        return uint8(CfdEnginePlanTypes.OpenRevertCode.OK);
     }
 
     function _withdrawPositionLiquidatable(
@@ -508,8 +536,9 @@ contract CfdEngineSettlementSidecar is ICfdEngineSettlementSidecar {
             clearinghouse.releaseVpiRebateReserve(delta.account, vpiReserveReleaseAssets);
         }
 
+        // The unpaid remainder is waived without collecting committed margin from surviving opening orders.
         uint256 genericActionChargeToCollectAssets =
-            delta.actionChargeToCollectAssets - delta.vpiRebateReserveConsumedAssets;
+            delta.actionChargeCollectedAssets - delta.vpiRebateReserveConsumedAssets;
         if (genericActionChargeToCollectAssets > 0) {
             (uint256 collectedAssets, uint256 creditedAssets) = clearinghouse.consumeActionCharge(
                 delta.account,

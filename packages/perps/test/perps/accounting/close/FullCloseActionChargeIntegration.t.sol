@@ -156,13 +156,12 @@ contract FullCloseActionChargeIntegrationTest is CfdClosePreviewTestBase {
         assertEq(d.vpiRebateReserveAfterAssets, 0);
         assertEq(d.actionReserveConsumedAssets, 0, "Generic collection must protect execution bounties");
         assertEq(d.actionChargeWithheldAssets, 0);
-        assertEq(d.actionChargeWaivedAssets, 0);
-        assertEq(d.actionChargeCollectedAssets, d.actionChargeAssessedAssets);
+        assertEq(d.actionCommittedMarginConsumedAssets, 0, "Full close must preserve queued committed order margin");
         assertEq(d.actionChargeAssessedAssets, uint256(d.closeState.vpiDeltaAssets) + d.closeState.executionFeeAssets);
         uint256 releasedSurplus = d.unlockMarginAssets + d.liquidationReserveReleaseAssets;
-        assertEq(d.actionCommittedMarginConsumedAssets, d.actionChargeAssessedAssets - backing - releasedSurplus);
-        assertGt(d.actionCommittedMarginConsumedAssets, 20e6, "First reservation must be exhausted");
-        assertLt(d.actionCommittedMarginConsumedAssets, 120e6, "Second reservation must retain its unused balance");
+        assertEq(d.actionChargeCollectedAssets, backing + releasedSurplus);
+        assertEq(d.actionChargeWaivedAssets, d.actionChargeAssessedAssets - d.actionChargeCollectedAssets);
+        assertGt(d.actionChargeWaivedAssets, 0, "Residual above released surplus must be waived");
     }
 
     function _assertSettlementEvents(
@@ -188,8 +187,8 @@ contract FullCloseActionChargeIntegrationTest is CfdClosePreviewTestBase {
                 (uint256 assessed, uint256 recovered, uint256 waived) =
                     abi.decode(logs[i].data, (uint256, uint256, uint256));
                 assertEq(assessed, d.actionChargeAssessedAssets);
-                assertEq(recovered, assessed);
-                assertEq(waived, 0);
+                assertEq(recovered, d.actionChargeWithheldAssets + d.actionChargeCollectedAssets);
+                assertEq(waived, d.actionChargeWaivedAssets);
                 ++actionEvents;
             }
         }
@@ -204,11 +203,11 @@ contract FullCloseActionChargeIntegrationTest is CfdClosePreviewTestBase {
     ) private view {
         IMarginClearinghouse.OrderReservation memory first = clearinghouse.getOrderReservation(f.firstPendingId);
         IMarginClearinghouse.OrderReservation memory second = clearinghouse.getOrderReservation(f.secondPendingId);
-        assertEq(uint8(first.status), uint8(IMarginClearinghouse.ReservationStatus.Consumed));
-        assertEq(first.remainingAmountAssets, 0);
+        assertEq(uint8(first.status), uint8(IMarginClearinghouse.ReservationStatus.Active));
+        assertEq(first.remainingAmountAssets, 20e6);
         assertEq(uint8(second.status), uint8(IMarginClearinghouse.ReservationStatus.Active));
-        assertEq(second.remainingAmountAssets, 120e6 - d.actionCommittedMarginConsumedAssets);
-        assertEq(clearinghouse.getLockedMarginBuckets(ACCOUNT).committedOrderMarginAssets, second.remainingAmountAssets);
+        assertEq(second.remainingAmountAssets, 100e6);
+        assertEq(clearinghouse.getLockedMarginBuckets(ACCOUNT).committedOrderMarginAssets, 120e6);
         assertEq(clearinghouse.totalBountyReservationsAssets(ACCOUNT), f.bounties - f.closeBounty);
         assertEq(
             _executionBountyReserve(f.firstPendingId) + _executionBountyReserve(f.secondPendingId),
@@ -228,7 +227,7 @@ contract FullCloseActionChargeIntegrationTest is CfdClosePreviewTestBase {
         assertEq(size, 0);
         uint256 balance = clearinghouse.balanceAssets(ACCOUNT);
         assertEq(balance, assessment.postSettlementBalanceAssets);
-        assertEq(balance, second.remainingAmountAssets + f.bounties - f.closeBounty);
+        assertEq(balance, 120e6 + f.bounties - f.closeBounty);
         assertEq(
             f.settlement - balance,
             d.realizedCarryAssets + d.pricePnlPledgeConsumedAssets + d.actionChargeCollectedAssets + f.closeBounty

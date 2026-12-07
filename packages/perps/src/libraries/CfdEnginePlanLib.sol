@@ -247,9 +247,7 @@ library CfdEnginePlanLib {
         CfdEnginePlanTypes.SideSnapshot memory short,
         uint256 price
     ) private pure returns (uint256) {
-        uint256 longAssets = (long.openInterest * price) / CfdMath.ASSETS_TO_TOKEN_SCALE;
-        uint256 shortAssets = (short.openInterest * price) / CfdMath.ASSETS_TO_TOKEN_SCALE;
-        return longAssets > shortAssets ? longAssets - shortAssets : shortAssets - longAssets;
+        return _skewAssets(long.openInterest, short.openInterest, price);
     }
 
     /// @notice Computes skew state after adding an order's size to one side.
@@ -911,7 +909,9 @@ library CfdEnginePlanLib {
             return delta;
         }
         delta.pendingCarryAssets = _pendingCarryAssets(snap);
-        delta.realizedCarryAssets = _applyPendingCarryRealizationToSnapshot(snap, delta.pendingCarryAssets, true);
+        delta.realizedCarryAssets = order.sizeDelta == snap.position.size
+            ? _applyPendingCarryRealizationToSnapshot(snap, delta.pendingCarryAssets, true)
+            : _applyPendingCarryRealizationToSnapshot(snap, delta.pendingCarryAssets, false);
 
         CfdTypes.Position memory pos = snap.position;
         delta.side = pos.side;
@@ -1157,10 +1157,7 @@ library CfdEnginePlanLib {
         CfdEnginePlanTypes.CloseDelta memory delta,
         CloseAccountingLib.CloseState memory cs
     ) private pure {
-        int256 actionNetAssets = cs.vpiDeltaAssets
-            + int256(
-                cs.executionFeeAssets + cs.frozenSpreadAssets + delta.pendingCarryAssets - delta.realizedCarryAssets
-            );
+        int256 actionNetAssets = _closeActionNetAssets(delta, cs);
         uint256 vpiClawbackWithheldAssets;
         if (actionNetAssets > 0) {
             delta.actionChargeAssessedAssets = uint256(actionNetAssets);
@@ -1202,7 +1199,12 @@ library CfdEnginePlanLib {
             delta.existingTraderClaimRemainingAssets + (delta.pricePayoutCreatesClaim ? delta.pricePayoutAssets : 0);
         uint256 bps = snap.isFadWindow ? snap.riskParams.fadMarginBps : snap.riskParams.maintMarginBps;
         PositionRiskAccountingLib.PositionRiskState memory risk = PositionRiskAccountingLib.buildExactPriceRiskState(
-            remaining, cs.remainingEntryCostAssetAtoms, delta.price, snap.capPrice, delta.posMarginAfter + claims, bps
+            remaining,
+            cs.remainingEntryCostAssetAtoms,
+            delta.price,
+            snap.capPrice,
+            delta.posMarginAfter - snap.protectedPositionMarginAssets + claims,
+            bps
         );
         return !risk.liquidatable
             && uint256(risk.equityAssets)
@@ -1227,7 +1229,7 @@ library CfdEnginePlanLib {
                 snap.positionEntryCostAssetAtoms,
                 delta.price,
                 snap.capPrice,
-                snap.position.margin + snap.traderClaimBalanceForAccount,
+                snap.position.margin - snap.protectedPositionMarginAssets + snap.traderClaimBalanceForAccount,
                 0
             );
         if (beforeRisk.equityAssets > 0) {
@@ -1293,19 +1295,30 @@ library CfdEnginePlanLib {
             delta.vpiRebateReserveAfterAssets,
             delta.vpiRebateReserveConsumedAssets
         );
-        uint256 collectibleFree = snap.accountBuckets.freeSettlementAssets + releasedVpiReserveAssets
-            + (terminal ? delta.liquidationReserveReleaseAssets : 0);
-        remaining = Math.saturatingSub(remaining, collectibleFree);
-        delta.actionChargeFromReleasedMarginAssets = Math.min(remaining, delta.unlockMarginAssets);
-        remaining = Math.saturatingSub(
-            remaining - delta.actionChargeFromReleasedMarginAssets, snap.protectedReleasedMarginAssets
-        );
-        if (terminal) {
-            delta.actionCommittedMarginConsumedAssets =
-                Math.min(remaining, snap.lockedBuckets.committedOrderMarginAssets);
+        uint256 waived;
+        if (!terminal && remaining > releasedVpiReserveAssets + delta.unlockMarginAssets) {
+            waived = remaining - releasedVpiReserveAssets - delta.unlockMarginAssets;
+        } else {
+            uint256 collectibleFree = snap.accountBuckets.freeSettlementAssets + releasedVpiReserveAssets
+                + (terminal ? delta.liquidationReserveReleaseAssets : 0);
+            remaining = Math.saturatingSub(remaining, collectibleFree);
+            delta.actionChargeFromReleasedMarginAssets = Math.min(remaining, delta.unlockMarginAssets);
+            waived = Math.saturatingSub(
+                remaining - delta.actionChargeFromReleasedMarginAssets, snap.protectedReleasedMarginAssets
+            );
         }
-        delta.actionChargeWaivedAssets = remaining - delta.actionCommittedMarginConsumedAssets;
-        delta.actionChargeCollectedAssets = delta.actionChargeToCollectAssets - delta.actionChargeWaivedAssets;
+        delta.actionChargeWaivedAssets = waived;
+        delta.actionChargeCollectedAssets = delta.actionChargeToCollectAssets - waived;
+    }
+
+    function _closeActionNetAssets(
+        CfdEnginePlanTypes.CloseDelta memory delta,
+        CloseAccountingLib.CloseState memory cs
+    ) private pure returns (int256) {
+        return cs.vpiDeltaAssets
+            + int256(
+            cs.executionFeeAssets + cs.frozenSpreadAssets + delta.pendingCarryAssets - delta.realizedCarryAssets
+        );
     }
 
     /// @dev Claims are health collateral, never cash funding. Net gains contribute once whether paid or deferred.
@@ -1315,26 +1328,12 @@ library CfdEnginePlanLib {
         CloseAccountingLib.CloseState memory cs
     ) private pure returns (bool) {
         uint256 pledge = snap.position.margin - delta.pricePnlPledgeConsumedAssets;
-        uint256 claims = snap.traderClaimBalanceForAccount - delta.pricePnlClaimConsumedAssets;
-        PositionRiskAccountingLib.PositionRiskState memory risk;
-        {
-            int256 actionNet = cs.vpiDeltaAssets
-                + int256(
-                    cs.executionFeeAssets + cs.frozenSpreadAssets + delta.pendingCarryAssets - delta.realizedCarryAssets
-                );
-            uint256 withheld = actionNet > 0 ? uint256(actionNet) : 0;
-            if (withheld > delta.priceGainAssets) {
-                withheld = delta.priceGainAssets;
-            }
-            uint256 gain = delta.priceGainAssets - withheld;
-            CfdTypes.Position memory remaining;
-            remaining.side = snap.position.side;
-            remaining.size = cs.remainingSize;
-            uint256 bps = snap.isFadWindow ? snap.riskParams.fadMarginBps : snap.riskParams.maintMarginBps;
-            risk = PositionRiskAccountingLib.buildExactPriceRiskState(
-                remaining, cs.remainingEntryCostAssetAtoms, delta.price, snap.capPrice, pledge + claims + gain, bps
-            );
+        if (pledge < snap.protectedPositionMarginAssets) {
+            return false;
         }
+        uint256 claims = snap.traderClaimBalanceForAccount - delta.pricePnlClaimConsumedAssets;
+        PositionRiskAccountingLib.PositionRiskState memory risk =
+            _partialClosePreReleaseRisk(snap, delta, cs, pledge - snap.protectedPositionMarginAssets + claims);
         if (risk.liquidatable) {
             return false;
         }
@@ -1358,6 +1357,27 @@ library CfdEnginePlanLib {
         return true;
     }
 
+    function _partialClosePreReleaseRisk(
+        CfdEnginePlanTypes.RawSnapshot memory snap,
+        CfdEnginePlanTypes.CloseDelta memory delta,
+        CloseAccountingLib.CloseState memory cs,
+        uint256 baseCollateralAssets
+    ) private pure returns (PositionRiskAccountingLib.PositionRiskState memory) {
+        int256 actionNet = _closeActionNetAssets(delta, cs);
+        uint256 gain = delta.priceGainAssets - (actionNet > 0 ? Math.min(uint256(actionNet), delta.priceGainAssets) : 0);
+        CfdTypes.Position memory remaining;
+        remaining.side = snap.position.side;
+        remaining.size = cs.remainingSize;
+        return PositionRiskAccountingLib.buildExactPriceRiskState(
+            remaining,
+            cs.remainingEntryCostAssetAtoms,
+            delta.price,
+            snap.capPrice,
+            baseCollateralAssets + gain,
+            snap.isFadWindow ? snap.riskParams.fadMarginBps : snap.riskParams.maintMarginBps
+        );
+    }
+
     /// @notice Returns the greatest close allocation that can leave PnL pledge without changing terminal price NAV.
     /// @dev A losing close realizes only the claim and pledge actually consumed. Any otherwise-unused pro-rata pledge
     ///      remains attached to a live remainder when it is needed to preserve
@@ -1368,8 +1388,11 @@ library CfdEnginePlanLib {
         CfdEnginePlanTypes.CloseDelta memory delta,
         CloseAccountingLib.CloseState memory cs
     ) private pure returns (uint256 unlockAssets) {
-        uint256 unusedCloseAllocationAssets = cs.marginToFreeAssets > delta.pricePnlPledgeConsumedAssets
-            ? cs.marginToFreeAssets - delta.pricePnlPledgeConsumedAssets
+        uint256 closeAllocationAssets = cs.remainingSize == 0
+            ? cs.marginToFreeAssets
+            : ((snap.position.margin - snap.protectedPositionMarginAssets) * delta.sizeDelta) / snap.position.size;
+        uint256 unusedCloseAllocationAssets = closeAllocationAssets > delta.pricePnlPledgeConsumedAssets
+            ? closeAllocationAssets - delta.pricePnlPledgeConsumedAssets
             : 0;
         if (cs.remainingSize == 0 || unusedCloseAllocationAssets == 0) {
             return unusedCloseAllocationAssets;
@@ -1398,26 +1421,14 @@ library CfdEnginePlanLib {
         CfdEnginePlanTypes.CloseDelta memory delta,
         CloseAccountingLib.CloseState memory cs
     ) private pure returns (bool remainingTraderProfit, uint256 requiredPostCapAssets) {
-        (bool traderProfit, uint256 traderPnlAbsAssets) = CfdMath.calculateExactPnl(
-            CfdMath.sizeToLots(snap.position.size),
-            snap.positionEntryCostAssetAtoms,
-            snap.position.side,
-            delta.price,
-            snap.capPrice
-        );
-        int256 preTraderPnlAssets = traderProfit ? int256(traderPnlAbsAssets) : -int256(traderPnlAbsAssets);
-        int256 preRawLpDeltaAssets = -preTraderPnlAssets;
-        int256 remainingRawLpDeltaAssets = preRawLpDeltaAssets + cs.realizedPnlAssets;
+        (int256 preTerminalLpDeltaAssets, int256 remainingRawLpDeltaAssets) =
+            _terminalCloseLpCurves(snap, cs, delta.price);
 
         // A negative LP curve (remaining trader profit) is not limited by collectible collateral.
         if (remainingRawLpDeltaAssets <= 0) {
             return (true, 0);
         }
 
-        uint256 preCollectibleCapAssets = snap.position.margin + snap.traderClaimBalanceForAccount;
-        int256 preTerminalLpDeltaAssets = preRawLpDeltaAssets > int256(preCollectibleCapAssets)
-            ? int256(preCollectibleCapAssets)
-            : preRawLpDeltaAssets;
         int256 realizedLpDeltaAssets = cs.realizedPnlAssets < 0
             ? int256(delta.pricePnlClaimConsumedAssets + delta.pricePnlPledgeConsumedAssets)
             : -int256(delta.priceGainAssets);
@@ -1439,6 +1450,20 @@ library CfdEnginePlanLib {
             return 0;
         }
 
+        (int256 preTerminalLpDeltaAssets, int256 remainingRawLpDeltaAssets) = _terminalCloseLpCurves(snap, cs, price);
+        if (preTerminalLpDeltaAssets <= 0) {
+            return 0;
+        }
+
+        uint256 remainingRawLossAssets = remainingRawLpDeltaAssets > 0 ? uint256(remainingRawLpDeltaAssets) : 0;
+        minimumRecoveryAssets = Math.saturatingSub(uint256(preTerminalLpDeltaAssets), remainingRawLossAssets);
+    }
+
+    function _terminalCloseLpCurves(
+        CfdEnginePlanTypes.RawSnapshot memory snap,
+        CloseAccountingLib.CloseState memory cs,
+        uint256 price
+    ) private pure returns (int256 preTerminalLpDeltaAssets, int256 remainingRawLpDeltaAssets) {
         (bool traderProfit, uint256 traderPnlAbsAssets) = CfdMath.calculateExactPnl(
             CfdMath.sizeToLots(snap.position.size),
             snap.positionEntryCostAssetAtoms,
@@ -1447,19 +1472,11 @@ library CfdEnginePlanLib {
             snap.capPrice
         );
         int256 preRawLpDeltaAssets = traderProfit ? -int256(traderPnlAbsAssets) : int256(traderPnlAbsAssets);
-        int256 remainingRawLpDeltaAssets = preRawLpDeltaAssets + cs.realizedPnlAssets;
+        remainingRawLpDeltaAssets = preRawLpDeltaAssets + cs.realizedPnlAssets;
         uint256 preCollectibleCapAssets = snap.position.margin + snap.traderClaimBalanceForAccount;
-        int256 preTerminalLpDeltaAssets = preRawLpDeltaAssets > int256(preCollectibleCapAssets)
+        preTerminalLpDeltaAssets = preRawLpDeltaAssets > int256(preCollectibleCapAssets)
             ? int256(preCollectibleCapAssets)
             : preRawLpDeltaAssets;
-        if (preTerminalLpDeltaAssets <= 0) {
-            return 0;
-        }
-
-        uint256 remainingRawLossAssets = remainingRawLpDeltaAssets > 0 ? uint256(remainingRawLpDeltaAssets) : 0;
-        uint256 preTerminalLossAssets = uint256(preTerminalLpDeltaAssets);
-        minimumRecoveryAssets =
-            preTerminalLossAssets > remainingRawLossAssets ? preTerminalLossAssets - remainingRawLossAssets : 0;
     }
 
     /// @notice Projects side open interest after removing close size from the selected side.

@@ -1358,7 +1358,11 @@ contract CfdEngine is ICfdEngineTypes, IWithdrawGuard, ICfdEngineAdminHost, CfdT
         bytes32 expectedOldHash = _beginTerminalCurveMutation(delta.account);
         StoredPosition storage pos = _positions[delta.account];
         CfdTypes.Side marginSide = pos.side;
-        _realizeCarryFromSettlement(delta.account, pos, true);
+        if (delta.deletePosition) {
+            _realizeCarryFromSettlement(delta.account, pos, true);
+        } else {
+            _realizeCarryFromSettlement(delta.account, pos);
+        }
         CfdTypes.Position memory currentPosition = _loadPosition(delta.account);
         settlementSidecar.executeClose(delta, currentPosition, publishTime);
         emit PositionClosed(delta.account, marginSide, delta.sizeDelta, delta.price, delta.realizedPnlAssets);

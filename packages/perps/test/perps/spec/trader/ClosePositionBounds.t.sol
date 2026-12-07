@@ -3,8 +3,10 @@ pragma solidity 0.8.39;
 
 import {BasePerpTest} from "../../BasePerpTest.sol";
 import {CfdClosePreview} from "@plether/perps/CfdClosePreview.sol";
+import {CfdEnginePlanTypes} from "@plether/perps/CfdEnginePlanTypes.sol";
 import {CfdTypes} from "@plether/perps/CfdTypes.sol";
 import {OrderV3Types} from "@plether/perps/OrderV3Types.sol";
+import {ICfdEngineAdminHost} from "@plether/perps/interfaces/ICfdEngineAdminHost.sol";
 import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolicyEvaluator.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
@@ -212,9 +214,412 @@ contract ClosePositionBoundsTest is BasePerpTest {
         request.bounds.maxExecutionBountyAssets = type(uint256).max;
     }
 
-    function test_SameSideIncreaseRejectedBehindPendingPartialClose() public {
-        _assertSameSidePartialCloseRules(CfdTypes.Side.LONG);
-        _assertSameSidePartialCloseRules(CfdTypes.Side.SHORT);
+    function test_PartialCloseBeforeSameSideIncreaseIsInvariantToPostCommitTopUp() public {
+        _configureReleaseLikeRisk();
+        uint256[5] memory closeSizes = [uint256(1000e18), 5000e18, 7000e18, 30_000e18, 50_000e18];
+        for (uint8 s; s < 2; ++s) {
+            CfdTypes.Side side = CfdTypes.Side(s);
+            uint256 adversePrice = side == CfdTypes.Side.LONG ? 100_200_000 : 99_800_000;
+            for (uint256 i; i < closeSizes.length; ++i) {
+                _assertPartialCloseIncreaseParity(side, closeSizes[i], 492e6, PRICE);
+                _assertPartialCloseIncreaseParity(side, closeSizes[i], 492e6, adversePrice);
+                _assertPartialCloseIncreaseParity(side, closeSizes[i], 992e6, adversePrice);
+            }
+        }
+    }
+
+    function _configureReleaseLikeRisk() internal {
+        ICfdEngineAdminHost.EngineRiskConfig memory config = _engineRiskConfig();
+        config.riskParams.vpiFactor = 0.01e18;
+        config.riskParams.maxSkewRatio = 0.4e18;
+        config.riskParams.maintMarginBps = 10;
+        config.riskParams.initMarginBps = 30;
+        config.riskParams.fadMarginBps = 100;
+        config.riskParams.baseCarryBps = 500;
+        config.executionFeeBps = 4;
+        config.frozenCloseSpreadBps = 50;
+        config.minOpenSlippageToleranceBps = 25;
+        engineAdmin.proposeRiskConfig(config);
+        vm.warp(block.timestamp + 72 hours + 1);
+        engineAdmin.finalizeRiskConfig();
+        router.updateMarkPrice(_mockPythUpdateData(PRICE));
+    }
+
+    function _assertPartialCloseIncreaseParity(
+        CfdTypes.Side side,
+        uint256 closeSize,
+        uint256 baseMargin,
+        uint256 execPrice
+    ) internal {
+        uint256 outerSnap = vm.snapshotState();
+        _fundTrader(TRADER, 30_000e6);
+        _open(TRADER, side, 100_000e18, baseMargin, PRICE);
+
+        uint64 pcId = _commitAsTrader(
+            _closeRequest(
+                keccak256(abi.encode("t2-pc", side, closeSize, baseMargin, execPrice)),
+                side,
+                closeSize,
+                0,
+                type(uint32).max
+            )
+        );
+        uint64 incId = _commitAsTrader(
+            _openRequest(
+                keccak256(abi.encode("t2-inc", side, closeSize, baseMargin, execPrice)), side, 200_000e18, 1550e6
+            )
+        );
+        uint256 branchSnap = vm.snapshotState();
+
+        uint256 plainEligibleAfterClose;
+        uint256 plainFinalSize;
+        uint256 plainPoolAssets;
+        {
+            // Branch A: no post-commit top-up; accrue live carry between commit and execution.
+            vm.warp(vm.getBlockTimestamp() + 10);
+            OrderV3Types.ExecutionResult memory pcPlain = router.executeOrder(pcId, _mockPythUpdateData(execPrice));
+            assertEq(
+                uint8(pcPlain.status), uint8(OrderV3Types.LifecycleStatus.Executed), "plain partial close executes"
+            );
+            plainEligibleAfterClose = clearinghouse.eligiblePositionMarginAssets(TRADER);
+            OrderV3Types.ExecutionResult memory incPlain = router.executeOrder(incId, _mockPythUpdateData(execPrice));
+            assertEq(uint8(incPlain.status), uint8(OrderV3Types.LifecycleStatus.Executed), "plain increase executes");
+            (plainFinalSize,,,,,,) = engine.positions(TRADER);
+            plainPoolAssets = pool.totalAssets();
+        }
+        vm.revertToState(branchSnap);
+
+        {
+            // Branch B: 10,000 USDG post-commit top-up before carry accrues — bit-for-bit exact parity (0 residual).
+            vm.prank(TRADER);
+            engine.addMargin(TRADER, 10_000e6);
+            vm.warp(vm.getBlockTimestamp() + 10);
+            OrderV3Types.ExecutionResult memory pcTopped = router.executeOrder(pcId, _mockPythUpdateData(execPrice));
+            assertEq(
+                uint8(pcTopped.status), uint8(OrderV3Types.LifecycleStatus.Executed), "topped-up partial close executes"
+            );
+            assertEq(
+                clearinghouse.eligiblePositionMarginAssets(TRADER),
+                plainEligibleAfterClose,
+                "partial close leaves exact ordinary eligible pledge invariant to post-commit top-up"
+            );
+            (uint256 pledgedProt, uint256 releasedProt) = clearinghouse.protectedTopUps(TRADER);
+            assertEq(pledgedProt, 10_000e6, "protected top-up remains intact on surviving position");
+            assertEq(releasedProt, 0, "partial close must not release protected top-up");
+
+            OrderV3Types.ExecutionResult memory incTopped = router.executeOrder(incId, _mockPythUpdateData(execPrice));
+            assertEq(
+                uint8(incTopped.status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "topped-up increase also executes"
+            );
+            (uint256 toppedFinalSize,,,,,,) = engine.positions(TRADER);
+            assertEq(toppedFinalSize, plainFinalSize, "resulting size must match identically");
+            assertEq(pool.totalAssets(), plainPoolAssets, "LP pool assets must match identically");
+        }
+        vm.revertToStateAndDelete(branchSnap);
+
+        {
+            // Branch C: 10,000 USDG top-up after live carry accrues (split carry checkpoint rounds at most 1 atom).
+            vm.warp(vm.getBlockTimestamp() + 10);
+            vm.prank(TRADER);
+            engine.addMargin(TRADER, 10_000e6);
+            OrderV3Types.ExecutionResult memory pcLate = router.executeOrder(pcId, _mockPythUpdateData(execPrice));
+            assertEq(uint8(pcLate.status), uint8(OrderV3Types.LifecycleStatus.Executed), "late-top-up close executes");
+            assertApproxEqAbs(
+                clearinghouse.eligiblePositionMarginAssets(TRADER),
+                plainEligibleAfterClose,
+                1,
+                "split carry checkpoint differs by at most 1 rounding atom"
+            );
+            OrderV3Types.ExecutionResult memory incLate = router.executeOrder(incId, _mockPythUpdateData(execPrice));
+            assertEq(
+                uint8(incLate.status), uint8(OrderV3Types.LifecycleStatus.Executed), "late-top-up increase executes"
+            );
+            (uint256 lateFinalSize,,,,,,) = engine.positions(TRADER);
+            assertEq(lateFinalSize, plainFinalSize, "late-top-up resulting size must match identically");
+        }
+
+        vm.revertToStateAndDelete(outerSnap);
+    }
+
+    function test_PartialCloseActionChargeIsInvariantToPostCommitDepositAndTopUp() public {
+        // Trigger 4a: depositFor cannot rescue a partial close whose released position margin cannot cover its fee.
+        {
+            uint256 s1 = vm.snapshotState();
+            _fundTrader(TRADER, 500e6);
+            // Open 20,000 LONG @ 1.00 ($20k notional, 150 bps init margin = $300). With $350 margin ($322 pledge
+            // after $8 fee + $20 reserve), a 110 bps adverse move ($220 loss) leaves $102 equity vs $101.10 residual
+            // maint on 10k, so headroom is $0.90 < $4.044 close fee -> PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE.
+            _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+            uint256 free = clearinghouse.getAccountAssetBuckets(TRADER).freeSettlementAssets;
+            vm.prank(TRADER);
+            clearinghouse.withdraw(TRADER, free);
+
+            uint64 pcId = _commitAsTrader(
+                _closeRequest(keccak256("t4a-pc"), CfdTypes.Side.LONG, CLOSE_SIZE, 0, type(uint32).max)
+            );
+            uint256 adversePrice = 101_100_000;
+            uint256 branchSnap = vm.snapshotState();
+
+            (OrderV3Types.ExecutionResult memory plain, OrderV3Types.CompactOutcome memory plainOut) =
+                _executeWithOutcome(pcId, adversePrice);
+            assertEq(uint8(plain.status), uint8(OrderV3Types.LifecycleStatus.Failed), "underfunded partial close fails");
+            assertEq(
+                plainOut.failureCode, uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE)
+            );
+            vm.revertToStateAndDelete(branchSnap);
+
+            _depositForAsStranger(TRADER, 5000e6);
+            (OrderV3Types.ExecutionResult memory funded, OrderV3Types.CompactOutcome memory fundedOut) =
+                _executeWithOutcome(pcId, adversePrice);
+            assertEq(
+                uint8(funded.status),
+                uint8(OrderV3Types.LifecycleStatus.Failed),
+                "post-commit depositFor must not rescue underfunded partial close"
+            );
+            assertEq(
+                fundedOut.failureCode, uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_ACTION_CHARGE_UNCOLLECTIBLE)
+            );
+            vm.revertToStateAndDelete(s1);
+        }
+
+        // Trigger 4b: post-commit addMargin cannot cancel a self-funded partial close.
+        {
+            uint256 s2 = vm.snapshotState();
+            _setUpPosition(CfdTypes.Side.LONG);
+            uint64 pcId = _commitAsTrader(
+                _closeRequest(keccak256("t4b-pc"), CfdTypes.Side.LONG, CLOSE_SIZE, 0, type(uint32).max)
+            );
+            uint256 branchSnap = vm.snapshotState();
+
+            OrderV3Types.ExecutionResult memory plain = router.executeOrder(pcId, _mockPythUpdateData(PRICE));
+            assertEq(uint8(plain.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            uint256 plainPoolAssets = pool.totalAssets();
+            vm.revertToStateAndDelete(branchSnap);
+
+            vm.prank(TRADER);
+            engine.addMargin(TRADER, 4000e6);
+            OrderV3Types.ExecutionResult memory topped = router.executeOrder(pcId, _mockPythUpdateData(PRICE));
+            assertEq(uint8(topped.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            assertEq(pool.totalAssets(), plainPoolAssets);
+            vm.revertToStateAndDelete(s2);
+        }
+    }
+
+    function test_FullCloseWaiverPreservesQueuedOpenMarginAndBlocksUnhealthyExitShielding() public {
+        // Trigger 5a/5b: a full close waiving excess action charge never consumes queued open committed margin,
+        // so neither post-commit depositFor nor additional queued opens can toggle a queued reopen or flip.
+        _assertFullCloseWaiverPreservesFollower(false);
+        _assertFullCloseWaiverPreservesFollower(true);
+
+        // Anti-shielding guard: an unhealthy/underwater live position cannot park free settlement in a queued open
+        // behind a full close to shield cash from terminal close action charges.
+        {
+            uint256 sGuard = vm.snapshotState();
+            _fundTrader(TRADER, 5000e6);
+            _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+            vm.warp(vm.getBlockTimestamp() + 1);
+            router.updateMarkPrice(_mockPythUpdateData(102_000_000));
+
+            _commitAsTrader(
+                _closeRequest(keccak256("t5-unhealthy-close"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
+            );
+            OrderV3Types.OrderRequest memory shieldOpen =
+                _openRequest(keccak256("t5-shield-open"), CfdTypes.Side.SHORT, CLOSE_SIZE, 500e6);
+            vm.expectPartialRevert(IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector);
+            vm.prank(TRADER);
+            router.commitOrder(shieldOpen);
+            vm.revertToStateAndDelete(sGuard);
+        }
+    }
+
+    function _assertFullCloseWaiverPreservesFollower(
+        bool flip
+    ) internal {
+        uint256 s = vm.snapshotState();
+        CfdTypes.RiskParams memory params = _riskParams();
+        params.vpiFactor = 0.1e18;
+        _setRiskParams(params);
+        router.updateMarkPrice(_mockPythUpdateData(PRICE));
+
+        _fundTrader(TRADER, 1200e6);
+        _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+        {
+            uint256 needed = 500e6 + router.maxOpenOrderExecutionBountyAssets();
+            uint256 free = clearinghouse.getAccountAssetBuckets(TRADER).freeSettlementAssets;
+            vm.prank(TRADER);
+            clearinghouse.withdraw(TRADER, free - needed);
+        }
+
+        uint64 closeId = _commitAsTrader(
+            _closeRequest(keccak256(abi.encode("t5-close", flip)), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max)
+        );
+        uint64 followerId = _commitAsTrader(
+            _openRequest(
+                keccak256(abi.encode("t5-follow", flip)),
+                flip ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG,
+                CLOSE_SIZE,
+                500e6
+            )
+        );
+        assertEq(clearinghouse.getAccountAssetBuckets(TRADER).freeSettlementAssets, 0);
+
+        // External short skew creates positive close VPI well above the $20 liquidation reserve while adverse
+        // price wipes out ordinary pledge, forcing a full-close action-charge waiver.
+        address skewTrader = address(0x5CE1);
+        _fundTrader(skewTrader, 50_000e6);
+        _open(skewTrader, CfdTypes.Side.SHORT, 200_000e18, 20_000e6, PRICE);
+
+        uint256 adversePrice = 102_500_000;
+        uint256 branchSnap = vm.snapshotState();
+
+        uint256 sizeA;
+        {
+            // Branch A: no depositFor after commit.
+            OrderV3Types.ExecutionResult memory cA = router.executeOrder(closeId, _mockPythUpdateData(adversePrice));
+            assertEq(uint8(cA.status), uint8(OrderV3Types.LifecycleStatus.Executed), "full close executes");
+            assertEq(
+                clearinghouse.getOrderReservation(followerId).remainingAmountAssets,
+                500e6,
+                "follower committed margin stays intact"
+            );
+            OrderV3Types.ExecutionResult memory fA = router.executeOrder(followerId, _mockPythUpdateData(adversePrice));
+            assertEq(uint8(fA.status), uint8(OrderV3Types.LifecycleStatus.Executed), "follower executes");
+            (sizeA,,,,,,) = engine.positions(TRADER);
+        }
+        vm.revertToStateAndDelete(branchSnap);
+
+        {
+            // Branch B: post-commit depositFor pays the waived VPI charge without changing follower outcome.
+            _depositForAsStranger(TRADER, 500e6);
+            OrderV3Types.ExecutionResult memory cB = router.executeOrder(closeId, _mockPythUpdateData(adversePrice));
+            assertEq(uint8(cB.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            assertEq(clearinghouse.getOrderReservation(followerId).remainingAmountAssets, 500e6);
+            OrderV3Types.ExecutionResult memory fB = router.executeOrder(followerId, _mockPythUpdateData(adversePrice));
+            assertEq(uint8(fB.status), uint8(OrderV3Types.LifecycleStatus.Executed));
+            (uint256 sizeB,,,,,,) = engine.positions(TRADER);
+            assertEq(sizeB, sizeA, "follower outcome is invariant to post-commit depositFor");
+        }
+        vm.revertToStateAndDelete(s);
+    }
+
+    function test_UnderwaterCloseGrossDebitBoundIsInvariantToPostCommitTopUpAndDeposit() public {
+        _fundTrader(TRADER, 10_000e6);
+        _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+        uint256 free = clearinghouse.getAccountAssetBuckets(TRADER).freeSettlementAssets;
+        vm.prank(TRADER);
+        clearinghouse.withdraw(TRADER, free);
+
+        uint256 baseSnap = vm.snapshotState();
+        uint256 underwaterPrice = 103_000_000;
+
+        // Move price to 1.03 (priceLoss = $600 > $322 pledge, so $278 written off; 4 bps fee = $8.24).
+        // Set maxGrossAccountDebitAssets = $450: actual collected debit without top-up is ~$330 (< $450),
+        // while assessed loss + action charge is ~$608 (> $450). Both branches must reject identically.
+        {
+            OrderV3Types.OrderRequest memory failingReq =
+                _closeRequest(keccak256("t6-fail"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max);
+            failingReq.bounds.maxGrossAccountDebitAssets = 450e6;
+            uint64 failId = _commitAsTrader(failingReq);
+            uint256 snap = vm.snapshotState();
+
+            OrderV3Types.ExecutionResult memory plainFail =
+                router.executeOrder(failId, _mockPythUpdateData(underwaterPrice));
+            assertEq(
+                uint8(plainFail.status),
+                uint8(OrderV3Types.LifecycleStatus.Failed),
+                "plain underwater close fails bound"
+            );
+            assertEq(
+                uint8(router.lifecycleBook().terminalOutcome(failId).reason),
+                uint8(OrderV3Types.TerminalReason.ConstraintViolation)
+            );
+            vm.revertToStateAndDelete(snap);
+
+            _depositForAsStranger(TRADER, 5000e6);
+            vm.prank(TRADER);
+            engine.addMargin(TRADER, 2500e6);
+            OrderV3Types.ExecutionResult memory fundedFail =
+                router.executeOrder(failId, _mockPythUpdateData(underwaterPrice));
+            assertEq(
+                uint8(fundedFail.status), uint8(OrderV3Types.LifecycleStatus.Failed), "funded branch also fails bound"
+            );
+            assertEq(
+                uint8(router.lifecycleBook().terminalOutcome(failId).reason),
+                uint8(OrderV3Types.TerminalReason.ConstraintViolation)
+            );
+        }
+
+        // Conversely, a bound above assessed loss + action charge ($700) executes identically with or without funding.
+        vm.revertToStateAndDelete(baseSnap);
+        {
+            OrderV3Types.OrderRequest memory passingReq =
+                _closeRequest(keccak256("t6-pass"), CfdTypes.Side.LONG, SIZE, 0, type(uint32).max);
+            passingReq.bounds.maxGrossAccountDebitAssets = 700e6;
+            uint64 passId = _commitAsTrader(passingReq);
+            uint256 passSnap = vm.snapshotState();
+
+            OrderV3Types.ExecutionResult memory plainPass =
+                router.executeOrder(passId, _mockPythUpdateData(underwaterPrice));
+            assertEq(
+                uint8(plainPass.status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "plain above-assessed bound fills"
+            );
+            vm.revertToStateAndDelete(passSnap);
+
+            _depositForAsStranger(TRADER, 5000e6);
+            vm.prank(TRADER);
+            engine.addMargin(TRADER, 2500e6);
+            OrderV3Types.ExecutionResult memory fundedPass =
+                router.executeOrder(passId, _mockPythUpdateData(underwaterPrice));
+            assertEq(
+                uint8(fundedPass.status),
+                uint8(OrderV3Types.LifecycleStatus.Executed),
+                "funded above-assessed bound fills"
+            );
+        }
+    }
+
+    function test_PartialCloseHealthCheckExcludesProtectedTopUpWhileProtectingLiquidation() public {
+        _fundTrader(TRADER, 15_000e6);
+        _open(TRADER, CfdTypes.Side.LONG, SIZE, 350e6, PRICE);
+        uint64 pcId =
+            _commitAsTrader(_closeRequest(keccak256("t7-pc"), CfdTypes.Side.LONG, CLOSE_SIZE, 0, type(uint32).max));
+
+        // At 1.015, loss is $300 vs $322 ordinary pledge -> residual equity $22 < $101.50 maintenance.
+        uint256 adversePrice = 101_500_000;
+        uint256 snap = vm.snapshotState();
+
+        // Branch A: without top-up, position is liquidatable and partial close fails PARTIAL_CLOSE_UNHEALTHY.
+        assertTrue(engineLens.previewLiquidation(TRADER, adversePrice).liquidatable, "plain position is liquidatable");
+        (OrderV3Types.ExecutionResult memory plain, OrderV3Types.CompactOutcome memory plainOut) =
+            _executeWithOutcome(pcId, adversePrice);
+        assertEq(uint8(plain.status), uint8(OrderV3Types.LifecycleStatus.Failed));
+        assertEq(plainOut.failureCode, uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_CLOSE_UNHEALTHY));
+        vm.revertToStateAndDelete(snap);
+
+        // Branch B: post-commit top-up protects live position from liquidation but cannot rescue the partial close.
+        vm.prank(TRADER);
+        engine.addMargin(TRADER, 10_000e6);
+        assertFalse(
+            engineLens.previewLiquidation(TRADER, adversePrice).liquidatable,
+            "protected top-up still protects live position from liquidation"
+        );
+        (OrderV3Types.ExecutionResult memory topped, OrderV3Types.CompactOutcome memory toppedOut) =
+            _executeWithOutcome(pcId, adversePrice);
+        assertEq(uint8(topped.status), uint8(OrderV3Types.LifecycleStatus.Failed));
+        assertEq(toppedOut.failureCode, uint8(CfdEnginePlanTypes.CloseRevertCode.PARTIAL_CLOSE_UNHEALTHY));
+    }
+
+    function _executeWithOutcome(
+        uint64 orderId,
+        uint256 price
+    ) internal returns (OrderV3Types.ExecutionResult memory result, OrderV3Types.CompactOutcome memory outcome) {
+        _startRecordingLogs();
+        result = router.executeOrder(orderId, _mockPythUpdateData(price));
+        outcome = _verifiedOutcome(router.lifecycleBook(), orderId);
     }
 
     function _commitAsTrader(
@@ -224,112 +629,16 @@ contract ClosePositionBoundsTest is BasePerpTest {
         return router.commitOrder(request);
     }
 
-    function _expectCommitRevertAsTrader(
-        OrderV3Types.OrderRequest memory request,
-        bytes4 selector
+    function _depositForAsStranger(
+        address beneficiary,
+        uint256 amount
     ) internal {
-        vm.expectRevert(selector);
-        vm.prank(TRADER);
-        router.commitOrder(request);
-    }
-
-    function _assertSameSidePartialCloseRules(
-        CfdTypes.Side side
-    ) internal {
-        uint256 snap = vm.snapshotState();
-        CfdTypes.Side opposite = side == CfdTypes.Side.LONG ? CfdTypes.Side.SHORT : CfdTypes.Side.LONG;
-        _setUpPosition(side);
-
-        // 1 & 2. Direct [partial close, same-side increase] and split-close bypass both revert at commit;
-        //        opposing flip after full queued reduction remains allowed.
-        {
-            uint256 s1 = vm.snapshotState();
-            _commitAsTrader(
-                _closeRequest(keccak256(abi.encode("pc-direct", side)), side, CLOSE_SIZE, 0, type(uint32).max)
-            );
-            _expectCommitRevertAsTrader(
-                _openRequest(keccak256(abi.encode("inc-direct", side)), side, CLOSE_SIZE, 500e6),
-                IOrderRouterErrors.OrderRouter__SameSideOpenWithPendingPartialClose.selector
-            );
-
-            _commitAsTrader(
-                _closeRequest(keccak256(abi.encode("pc-rest", side)), side, SIZE - CLOSE_SIZE, 0, type(uint32).max)
-            );
-            _expectCommitRevertAsTrader(
-                _openRequest(keccak256(abi.encode("reopen-after-split", side)), side, CLOSE_SIZE, 500e6),
-                IOrderRouterErrors.OrderRouter__SameSideOpenWithPendingPartialClose.selector
-            );
-
-            _commitAsTrader(_openRequest(keccak256(abi.encode("flip-after-split", side)), opposite, CLOSE_SIZE, 500e6));
-            vm.revertToStateAndDelete(s1);
-        }
-
-        // 3. Full close followed by same-side reopen (no partial close) remains allowed.
-        {
-            uint256 s2 = vm.snapshotState();
-            uint64 fullCloseId = _commitAsTrader(
-                _closeRequest(keccak256(abi.encode("full-close", side)), side, SIZE, 0, type(uint32).max)
-            );
-            uint64 reopenId = _commitAsTrader(
-                _openRequest(keccak256(abi.encode("reopen-after-full", side)), side, CLOSE_SIZE, 500e6)
-            );
-            assertEq(
-                uint8(router.executeOrder(fullCloseId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Executed),
-                "full close executes"
-            );
-            assertEq(
-                uint8(router.executeOrder(reopenId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Executed),
-                "same-side reopen after full close executes"
-            );
-            vm.revertToStateAndDelete(s2);
-        }
-
-        // 4. Reverse order [increase, partial close] remains allowed.
-        {
-            uint256 s3 = vm.snapshotState();
-            uint64 incId =
-                _commitAsTrader(_openRequest(keccak256(abi.encode("inc-first", side)), side, CLOSE_SIZE, 500e6));
-            uint64 pcId = _commitAsTrader(
-                _closeRequest(keccak256(abi.encode("pc-second", side)), side, CLOSE_SIZE, 0, type(uint32).max)
-            );
-            assertEq(
-                uint8(router.executeOrder(incId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Executed),
-                "increase executes first"
-            );
-            assertEq(
-                uint8(router.executeOrder(pcId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Executed),
-                "partial close executes second"
-            );
-            vm.revertToStateAndDelete(s3);
-        }
-
-        // 5. Expired partial close does not block a fresh same-side increase.
-        {
-            uint256 s4 = vm.snapshotState();
-            uint64 expiredId = _commitAsTrader(
-                _closeRequest(keccak256(abi.encode("pc-expired", side)), side, CLOSE_SIZE, 0, type(uint32).max)
-            );
-            vm.warp(vm.getBlockTimestamp() + router.maxExecutionWindowSeconds() + 1);
-            uint64 freshIncId =
-                _commitAsTrader(_openRequest(keccak256(abi.encode("inc-after-exp", side)), side, CLOSE_SIZE, 500e6));
-            assertEq(
-                uint8(router.executeOrder(expiredId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Failed),
-                "expired partial close fails"
-            );
-            assertEq(
-                uint8(router.executeOrder(freshIncId, _mockPythUpdateData(PRICE)).status),
-                uint8(OrderV3Types.LifecycleStatus.Executed),
-                "increase executes after expired partial close"
-            );
-            vm.revertToStateAndDelete(s4);
-        }
-
-        vm.revertToStateAndDelete(snap);
+        address stranger = address(0x5157);
+        settlementToken.mint(stranger, amount);
+        vm.startPrank(stranger);
+        settlementToken.approve(address(clearinghouse), amount);
+        clearinghouse.depositFor(beneficiary, amount);
+        vm.stopPrank();
     }
 
     function test_CarryDrainedIncreaseFillsIdenticallyWithOrWithoutPostCommitDepositFor() public {
