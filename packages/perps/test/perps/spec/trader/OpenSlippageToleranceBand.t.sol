@@ -1033,4 +1033,98 @@ contract OpenSlippageToleranceBandTest is SourceBoundBountyFixture {
         assertEq(uint8(router.executeOrder(id2, update).status), uint8(OrderV3Types.LifecycleStatus.Executed));
     }
 
+    function test_PostCommitLpDepositCannotLoosenExecutionSkewCap() public {
+        _fundTrader(BOUNTY_TRADER, 50_000e6);
+        _fundTrader(BOUNTY_OTHER, 50_000e6);
+
+        // Queue a Junior LP deposit BEFORE the 72h config warp so it is matured when the open commits.
+        uint256 lpDepositAssets = 500_000e6;
+        settlementToken.mint(BOUNTY_OTHER, lpDepositAssets);
+        vm.startPrank(BOUNTY_OTHER);
+        settlementToken.approve(address(juniorVault), lpDepositAssets);
+        juniorVault.requestDeposit(lpDepositAssets, BOUNTY_OTHER, BOUNTY_OTHER);
+        vm.stopPrank();
+
+        _setSkewAndTolerance(0.4e18, TOLERANCE_BPS);
+
+        _assertLpDepositDoesNotLoosenSkewCap(lpDepositAssets);
+        _assertDepthDropStillTightensSkewCap();
+    }
+
+    function _assertLpDepositDoesNotLoosenSkewCap(
+        uint256 lpDepositAssets
+    ) private {
+        (uint256 lowPrice, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+        uint256 commitDepth = pool.totalAssets();
+        uint256 bandCapSize = (Math.mulDiv(commitDepth, 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
+
+        // Branch 1: settleLpEpoch raises live depth by +500k, yet executing above highPrice still fails SKEW_TOO_HIGH.
+        {
+            uint256 cp = vm.snapshotState();
+            OrderV3Types.OrderRequest memory req = _openRequest(CfdTypes.Side.LONG, bandCapSize, 15_000e6, lowPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 orderId = router.commitOrder(req);
+            assertEq(router.lifecycleBook().openCommitNetDepthAssets(orderId), commitDepth);
+
+            router.settleLpEpoch(_mockPythUpdateData(BOUNTY_PRICE));
+            assertEq(pool.totalAssets(), commitDepth + lpDepositAssets);
+
+            vm.warp(vm.getBlockTimestamp() + 2);
+            OrderV3Types.OrderReceipt memory receipt =
+                _bountyExecute(orderId, highPrice + 500_000, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Failed);
+            assertEq(uint8(receipt.reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
+            assertEq(receipt.failure.code, uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH));
+            assertEq(router.lifecycleBook().openCommitNetDepthAssets(orderId), 0);
+            assertTrue(vm.revertToStateAndDelete(cp));
+        }
+
+        // Branch 2: executing within commit-time skew capacity still succeeds after the LP deposit settles.
+        {
+            uint256 cp = vm.snapshotState();
+            OrderV3Types.OrderRequest memory safeReq = _openRequest(CfdTypes.Side.LONG, bandCapSize, 15_000e6, lowPrice);
+            vm.prank(BOUNTY_TRADER);
+            uint64 safeId = router.commitOrder(safeReq);
+            router.settleLpEpoch(_mockPythUpdateData(BOUNTY_PRICE));
+            vm.warp(vm.getBlockTimestamp() + 2);
+            _bountyExecute(safeId, highPrice, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+            assertTrue(vm.revertToStateAndDelete(cp));
+        }
+    }
+
+    function _assertDepthDropStillTightensSkewCap() private {
+        uint256 cp = vm.snapshotState();
+        (, uint256 highPrice) = _bandEdges(BOUNTY_PRICE, TOLERANCE_BPS);
+
+        // BOUNTY_OTHER opens a 10k LONG at 1.80 so closing at 1.00 pays ~8k profit from HousePool, dropping live depth.
+        _open(BOUNTY_OTHER, CfdTypes.Side.LONG, 10_000e18, 20_000e6, 180_000_000);
+        router.updateMarkPrice(_mockPythUpdateData(BOUNTY_PRICE));
+
+        uint64 closeId;
+        {
+            OrderV3Types.OrderRequest memory closeReq = _bountyRequest(CfdTypes.Side.LONG, true, 10_000e18, 0);
+            vm.prank(BOUNTY_OTHER);
+            closeId = router.commitOrder(closeReq);
+        }
+
+        uint256 commitDepth = pool.totalAssets();
+        uint64 openId;
+        {
+            uint256 bandCapSize = (Math.mulDiv(commitDepth, 0.4e18, 1e18) / highPrice) * CfdTypes.SIZE_QUANTUM;
+            OrderV3Types.OrderRequest memory shortReq =
+                _openRequest(CfdTypes.Side.SHORT, bandCapSize, 15_000e6, highPrice);
+            vm.prank(BOUNTY_TRADER);
+            openId = router.commitOrder(shortReq);
+        }
+
+        vm.warp(vm.getBlockTimestamp() + 2);
+        _bountyExecute(closeId, BOUNTY_PRICE, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Executed);
+        assertLt(pool.totalAssets(), commitDepth);
+
+        OrderV3Types.OrderReceipt memory receipt =
+            _bountyExecute(openId, highPrice, BOUNTY_KEEPER, OrderV3Types.LifecycleStatus.Failed);
+        assertEq(uint8(receipt.reason), uint8(OrderV3Types.TerminalReason.PlannerRejected));
+        assertEq(receipt.failure.code, uint8(CfdEnginePlanTypes.OpenRevertCode.SKEW_TOO_HIGH));
+        assertTrue(vm.revertToStateAndDelete(cp));
+    }
+
 }

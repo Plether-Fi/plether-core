@@ -115,6 +115,11 @@ interface IOrderLifecycleBook {
         uint64 orderId
     ) external view returns (bool);
 
+    /// @notice Net pool depth recorded when a pending open order committed; zero for closes or unset intents.
+    function openCommitNetDepthAssets(
+        uint64 orderId
+    ) external view returns (uint256);
+
     /// @notice Hashes every mutable execution-critical integration and finalized admin version.
     function currentExecutionConfigHash() external view returns (bytes32 configHash);
 

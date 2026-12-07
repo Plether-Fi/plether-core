@@ -65,8 +65,9 @@ Additional focused suites cover:
 - [OpenSlippageToleranceBand.t.sol](spec/trader/OpenSlippageToleranceBand.t.sol)::`test_BandRejectsEveryTightV3BoundAndPlannerMarginHeadroom`:
   timelocked `minOpenSlippageToleranceBps` rejects tight `targetPrice`, every tight V3 `ExecutionBounds` field
   (including recorded commitment carry on increases and concave negative-VPI interior peaks), thin-margin planner
-  failures, cumulative pending-open/opposing-close skew overflows, adverse-side increases, and stale-mark bypasses
-  across `commitPrice * (1 ± tolBps)`, while opposing opens behind a pending close are rejected unconditionally.
+  failures, cumulative pending-open/opposing-close skew overflows, post-commit LP-deposit skew-cap loosening,
+  adverse-side increases, and stale-mark bypasses across `commitPrice * (1 ± tolBps)`, while opposing opens behind a
+  pending close are rejected unconditionally.
 - [OrderRouterOracleConfiguration.t.sol](spec/admin/OrderRouterOracleConfiguration.t.sol)::`test_OracleRotation_UsesPolicyFinalizedDuringOracleTimelock`:
   rotation preserves the current policy and leaves older config-pinned orders subject to their binding.
 - [CarryLpOwnership.t.sol](accounting/carry/CarryLpOwnership.t.sol)::`test_EntryPricesCollectedCarryButSharesHistoricalCarryCollectedAfterActivation`:

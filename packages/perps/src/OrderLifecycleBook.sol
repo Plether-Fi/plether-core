@@ -152,6 +152,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         uint64 reserveCutoff;
         CfdTypes.Side reserveSide;
         bool reservesClose;
+        uint256 commitNetDepthAssets;
     }
 
     /// @notice Ephemeral policy and identity required to authenticate terminal settlement.
@@ -576,6 +577,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         effects.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
         effects.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
         _recordCommitment(orderId, effects);
+        pending.commitNetDepthAssets = _netPoolDepthAssets();
     }
 
     function recordCommitment(
@@ -763,6 +765,13 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         uint64 orderId
     ) external view override returns (bool) {
         return _pendingIntents[orderId].closeRequiresFullExit;
+    }
+
+    /// @inheritdoc IOrderLifecycleBook
+    function openCommitNetDepthAssets(
+        uint64 orderId
+    ) external view override returns (uint256) {
+        return _pendingIntents[orderId].commitNetDepthAssets;
     }
 
     function _expandCommitment(
