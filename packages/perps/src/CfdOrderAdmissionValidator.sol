@@ -244,7 +244,7 @@ contract CfdOrderAdmissionValidator is ICfdOrderAdmissionValidator, IOrderRouter
             pending.side, false, pending.sizeDelta, pending.targetPrice, bounds, domain
         );
         if (
-            position.reachableSize[sideIdx ^ 1] == 0
+            position.reachableSize[1 - sideIdx] == 0
                 && position.reachableSize[sideIdx] <= bounds.maxPostPositionSize - pending.sizeDelta
                 && CfdEnginePlanLib.getQueuedOpenRevertCode(
                         position.reachableSize[sideIdx],

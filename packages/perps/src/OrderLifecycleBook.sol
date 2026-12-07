@@ -205,6 +205,8 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
     /// @inheritdoc IOrderLifecycleBook
     function unexpiredClosePayoutAssets() public view override returns (uint256 payoutAssets) {
         ReserveWindow memory window = _closeReserveWindow;
+        // Exact zero check on the internal pending-close counter, matching `unexpiredCloseLots`.
+        // slither-disable-next-line incorrect-equality
         if (window.pendingCount == 0 || block.timestamp > window.latestDeadline) {
             return 0;
         }
@@ -352,16 +354,8 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         CfdTypes.Side side,
         uint256 closeLots
     ) private view returns (uint128) {
-        if (ENGINE.code.length == 0) {
-            return 0;
-        }
-        (bool ok, bytes memory data) = ENGINE.staticcall(abi.encodeCall(ICfdEngineCore.positions, (account)));
-        if (!ok || data.length < 224) {
-            return 0;
-        }
-        (uint256 posSize,,,, CfdTypes.Side posSide,,) =
-            abi.decode(data, (uint256, uint256, uint256, uint256, CfdTypes.Side, uint64, int256));
         ICfdEngineCore engine = ICfdEngineCore(ENGINE);
+        (uint256 posSize,,,, CfdTypes.Side posSide,,) = engine.positions(account);
         uint256 posLots = posSize / CfdTypes.SIZE_QUANTUM;
         if (posLots == 0 || posSide != side) {
             return 0;
