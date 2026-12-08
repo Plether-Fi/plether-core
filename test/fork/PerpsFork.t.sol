@@ -30,6 +30,7 @@ import {IHousePool} from "@plether/perps/interfaces/IHousePool.sol";
 import {IMarginClearinghouse} from "@plether/perps/interfaces/IMarginClearinghouse.sol";
 import {IOrderLifecycleBook} from "@plether/perps/interfaces/IOrderLifecycleBook.sol";
 import {IOrderRouterAdminHost} from "@plether/perps/interfaces/IOrderRouterAdminHost.sol";
+import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 import {IPletherOracle} from "@plether/perps/interfaces/IPletherOracle.sol";
 import {IPyth, PythStructs} from "@plether/shared/interfaces/IPyth.sol";
 import {MockPyth} from "@plether/test-utils/MockPyth.sol";
@@ -823,13 +824,12 @@ contract PerpsForkTest is ForkTrancheFunding {
 
     function test_TraderClaimBatchDoesNotBlockTailOrder_RealAssets() public {
         _depositToClearinghouse(alice, 20_000e6);
+        _depositToClearinghouse(bob, 2000e6);
 
         this._commitAndExecute(alice, CfdTypes.Side.LONG, 100_000e18, 8000e6, 1e8, int64(100_000_000), false);
 
         address aliceAccount = _account(alice);
-        uint256 poolAssets = IERC20(settlementToken).balanceOf(address(pool));
-        vm.prank(address(pool));
-        IERC20(settlementToken).safeTransfer(address(0xDEAD), poolAssets - 8000e6);
+        address bobAccount = _account(bob);
 
         uint256 firstCommitTime = vm.getBlockTimestamp();
         OrderV3Types.OrderRequest memory request5 = _orderRequest(alice, CfdTypes.Side.LONG, 100_000e18, 0, 0, true);
@@ -838,10 +838,25 @@ contract PerpsForkTest is ForkTrancheFunding {
 
         vm.warp(vm.getBlockTimestamp() + 10);
         vm.roll(vm.getBlockNumber() + 1);
-        OrderV3Types.OrderRequest memory request6 =
+        // Queuing an opposite-side open behind a live position's pending close is rejected at admission.
+        OrderV3Types.OrderRequest memory blockedSwitch =
             _orderRequest(alice, CfdTypes.Side.SHORT, 10_000e18, 500e6, 0, false);
         vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IOrderRouterErrors.OrderRouter__PredictableOpenInvalid.selector,
+                uint8(CfdEnginePlanTypes.OpenRevertCode.MUST_CLOSE_OPPOSING)
+            )
+        );
+        router.commitOrder(blockedSwitch);
+
+        OrderV3Types.OrderRequest memory request6 = _orderRequest(bob, CfdTypes.Side.SHORT, 10_000e18, 500e6, 0, false);
+        vm.prank(bob);
         router.commitOrder(request6);
+
+        uint256 poolAssets = IERC20(settlementToken).balanceOf(address(pool));
+        vm.prank(address(pool));
+        IERC20(settlementToken).safeTransfer(address(0xDEAD), poolAssets - 8000e6);
 
         uint256 secondCommitTime = vm.getBlockTimestamp();
         uint256 tailBounty = router.lifecycleBook().pendingIntent(3).executionBountyAssets;
@@ -884,9 +899,10 @@ contract PerpsForkTest is ForkTrancheFunding {
         IMarginClearinghouse.OrderReservation memory reservation = clearinghouse.getOrderReservation(3);
         assertEq(uint8(reservation.status), uint8(IMarginClearinghouse.ReservationStatus.Released));
         assertEq(reservation.remainingAmountAssets, 0);
-        assertEq(clearinghouse.getAccountReservationSummary(aliceAccount).activeCommittedOrderMarginAssets, 0);
-        assertEq(clearinghouse.totalBountyReservationsAssets(aliceAccount), 0);
+        assertEq(clearinghouse.getAccountReservationSummary(bobAccount).activeCommittedOrderMarginAssets, 0);
+        assertEq(clearinghouse.totalBountyReservationsAssets(bobAccount), 0);
         assertEq(router.pendingOrderCounts(aliceAccount), 0);
+        assertEq(router.pendingOrderCounts(bobAccount), 0);
 
         assertEq(
             router.nextExecuteId(),
@@ -898,16 +914,14 @@ contract PerpsForkTest is ForkTrancheFunding {
         );
 
         (uint256 size,,,, CfdTypes.Side side,,) = engine.positions(aliceAccount);
-        assertEq(
-            size,
-            0,
-            "Tail open should be consumed even if trader claim leaves the protocol unable to re-open immediately"
-        );
+        assertEq(size, 0, "Alice's close should empty her position");
         assertEq(
             uint256(side),
             uint256(CfdTypes.Side.LONG),
             "Position metadata should remain stable after the close empties the position"
         );
+        (uint256 bobSize,,,,,,) = engine.positions(bobAccount);
+        assertEq(bobSize, 0, "Tail open should be consumed without opening when trader claim leaves the pool insolvent");
     }
 
     function _receipt(

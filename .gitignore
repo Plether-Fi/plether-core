@@ -18,6 +18,7 @@ docs/
 
 # Dotenv file
 .env
+.env.arbitrum-one-perps
 .env.arbitrum-sepolia-perps
 .env.arbitrum-sepolia-perps-aa-kernel
 
