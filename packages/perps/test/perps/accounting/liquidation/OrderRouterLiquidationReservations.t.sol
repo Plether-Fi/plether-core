@@ -16,7 +16,7 @@ import {ICfdOrderPolicyEvaluator} from "@plether/perps/interfaces/ICfdOrderPolic
 import {IOrderRouterAccounting} from "@plether/perps/interfaces/IOrderRouterAccounting.sol";
 import {IOrderRouterErrors} from "@plether/perps/interfaces/IOrderRouterErrors.sol";
 
-contract OrderRouterLiquidationReservationTest is BasePerpTest {
+abstract contract OrderRouterLiquidationReservationTestBase is BasePerpTest {
 
     address trader = address(0xC10A);
 
@@ -34,6 +34,10 @@ contract OrderRouterLiquidationReservationTest is BasePerpTest {
             protocolShareBps: 0
         });
     }
+
+}
+
+contract OrderRouterLiquidationReservationTest is OrderRouterLiquidationReservationTestBase {
 
     function test_ExecuteLiquidation_CreditsImmediateKeeperBountyToClearinghouse() public {
         _startRecordingLogs();
@@ -305,6 +309,10 @@ contract OrderRouterLiquidationReservationTest is BasePerpTest {
             settlementToken.balanceOf(address(router)), 0, "Router does not hold the retained clearinghouse reservation"
         );
     }
+
+}
+
+contract OrderRouterLiquidationQueueAdmissionTest is OrderRouterLiquidationReservationTestBase {
 
     function test_ExecuteLiquidation_KeepsBothAccountsPendingOpensInFifoOrder() public {
         _startRecordingLogs();
