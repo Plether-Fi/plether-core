@@ -705,7 +705,7 @@ Async allocation dust is resolved only after every controller's entitlement is a
 
 Consequences:
 
-- senior frozen-window actions must not reprice junior shares,
+- senior frozen-window actions reprice junior shares only through the routed Senior exit fee,
 - junior frozen-window actions must not reprice senior shares,
 - pending-request estimate views must reproduce the settlement conversion and fee rounding without promising a fixed
   future rate,
@@ -1514,7 +1514,7 @@ The implementation is split by the economic question being answered:
 | --- | --- | --- |
 | Physical solvency and buffer | [SolvencyAccountingLib.sol](src/libraries/SolvencyAccountingLib.sol) | [EngineAccountingViews.t.sol](test/perps/differential/EngineAccountingViews.t.sol) |
 | Exact terminal curves | [TerminalNavBookV2.sol](src/TerminalNavBookV2.sol), [CfdMath.sol](src/CfdMath.sol) | [PerpTerminalNavBruteForceInvariant.t.sol](test/perps/invariant/properties/PerpTerminalNavBruteForceInvariant.t.sol) |
-| Tranche reconciliation | [HousePoolAccountingLib.sol](src/libraries/HousePoolAccountingLib.sol), [HousePoolWaterfallAccountingLib.sol](src/libraries/HousePoolWaterfallAccountingLib.sol) | [LpEntryExitNavParity.t.sol](test/perps/differential/LpEntryExitNavParity.t.sol), [SeniorCouponCheckpoints.t.sol](test/perps/accounting/waterfall/SeniorCouponCheckpoints.t.sol) |
+| Tranche reconciliation | [HousePoolAccountingLib.sol](src/libraries/HousePoolAccountingLib.sol), [HousePoolRedemptionMathSidecar.sol](src/HousePoolRedemptionMathSidecar.sol), [HousePoolWaterfallAccountingLib.sol](src/libraries/HousePoolWaterfallAccountingLib.sol) | [LpEntryExitNavParity.t.sol](test/perps/differential/LpEntryExitNavParity.t.sol), [SeniorCouponCheckpoints.t.sol](test/perps/accounting/waterfall/SeniorCouponCheckpoints.t.sol) |
 | Carry and collateral | [PositionRiskAccountingLib.sol](src/libraries/PositionRiskAccountingLib.sol), [MarginClearinghouseAccountingLib.sol](src/libraries/MarginClearinghouseAccountingLib.sol) | [MarginFirstCarry.t.sol](test/perps/accounting/carry/MarginFirstCarry.t.sol), [CarryLpOwnership.t.sol](test/perps/accounting/carry/CarryLpOwnership.t.sol) |
 | Close and liquidation plans | [CfdEnginePlanLib.sol](src/libraries/CfdEnginePlanLib.sol), [CloseAccountingLib.sol](src/libraries/CloseAccountingLib.sol), [LiquidationAccountingLib.sol](src/libraries/LiquidationAccountingLib.sol) | [EngineClosePreview.t.sol](test/perps/differential/EngineClosePreview.t.sol), [EngineLiquidationPreview.t.sol](test/perps/differential/EngineLiquidationPreview.t.sol) |
 | Junior dilution | [JuniorMaintenanceFeeMathLib.sol](src/libraries/JuniorMaintenanceFeeMathLib.sol) | [JuniorMaintenanceFee.t.sol](test/perps/accounting/fees/JuniorMaintenanceFee.t.sol) |

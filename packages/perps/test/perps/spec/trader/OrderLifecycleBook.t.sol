@@ -176,7 +176,7 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         effects.settlementAfterAssets = (uint256(1) << 200) + cash;
         effects.settlementBeforeAssets = effects.settlementAfterAssets + carry;
         effects.freeSettlementAfterAssets = cash;
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         OrderV3Types.PendingIntent memory pending = book.pendingIntent(1);
         assertEq(keccak256(abi.encode(pending.commitment)), keccak256(abi.encode(effects)));
     }
@@ -189,11 +189,11 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         effects.bountyFromFreeAssets = EXECUTION_BOUNTY_ASSETS;
         effects.carryCollectedAssets = 1;
         vm.expectRevert(IOrderLifecycleBook.OrderLifecycleBook__InvalidCommitmentEffects.selector);
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         effects.settlementBeforeAssets = 1;
         effects.bountyFromFreeAssets -= 1;
         vm.expectRevert(IOrderLifecycleBook.OrderLifecycleBook__InvalidCommitmentEffects.selector);
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
     }
 
     function test_CommitmentBountyMustMatchPendingEntitlement() public {
@@ -202,9 +202,9 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         CfdEnginePlanTypes.CloseCommitment memory effects;
         effects.bountyFromFreeAssets = EXECUTION_BOUNTY_ASSETS - 1;
         vm.expectRevert(IOrderLifecycleBook.OrderLifecycleBook__InvalidCommitmentEffects.selector);
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         effects.bountyFromFreeAssets = EXECUTION_BOUNTY_ASSETS;
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         assertEq(book.pendingIntent(1).commitment.bountyFromFreeAssets, EXECUTION_BOUNTY_ASSETS);
     }
 
@@ -213,7 +213,7 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         book.registerPending(ACCOUNT, 1, request, EXECUTION_BOUNTY_ASSETS);
         CfdEnginePlanTypes.CloseCommitment memory effects;
         effects.bountyFromFreeAssets = EXECUTION_BOUNTY_ASSETS;
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         IMarginClearinghouse.BountyReservation memory reservation = IMarginClearinghouse.BountyReservation(
             ACCOUNT,
             uint96(EXECUTION_BOUNTY_ASSETS),
@@ -308,7 +308,7 @@ contract OrderLifecycleBookTest is RecordedOrderReceipts {
         (, bytes32 intentHash,) = book.registerPending(ACCOUNT, 1, request, EXECUTION_BOUNTY_ASSETS);
         CfdEnginePlanTypes.CloseCommitment memory effects;
         effects.bountyFromFreeAssets = EXECUTION_BOUNTY_ASSETS;
-        book.recordCommitment(1, effects);
+        book.recordCommitment(1, effects, true);
         vm.record();
         book.pendingIntent(1);
         (bytes32[] memory reads,) = vm.accesses(address(book));

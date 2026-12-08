@@ -585,7 +585,7 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         bool isClose
     ) external onlyRouter {
         if (isClose) {
-            _recordCommitment(orderId, effects);
+            _recordCloseCommitment(orderId, effects);
         } else {
             _recordOpenCommitment(orderId, effects.settlementBeforeAssets);
         }
@@ -601,47 +601,28 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
         }
         IMarginClearinghouse.AccountAssetBuckets memory afterBuckets =
             IMarginClearinghouse(CLEARINGHOUSE).getAccountAssetBuckets(pending.account);
-        CfdEnginePlanTypes.CloseCommitment memory effects;
         // Reservations only reclassify custody except for their carry checkpoints. Measure across both hooks,
-        // including a margin-only reservation, and retain the actual final custody classification.
-        effects.carryCollectedAssets = settlementBeforeAssets - afterBuckets.settlementBalanceAssets;
-        effects.carryOutstandingAssets = ICfdEngineCore(ENGINE).unsettledCarryAssets(pending.account);
-        effects.bountyFromFreeAssets = pending.executionBountyAssets;
-        effects.settlementBeforeAssets = settlementBeforeAssets;
-        effects.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
-        effects.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
-        _recordCommitment(orderId, effects);
+        // including a margin-only reservation, and retain the actual final custody classification. Open commits never
+        // leave unpaid carry, so `carryOutstandingAssets` remains at its zero default without an external read/write.
+        uint256 carryCollectedAssets = settlementBeforeAssets - afterBuckets.settlementBalanceAssets;
+        _requireCommitmentBounds(pending, carryCollectedAssets);
+        StoredCommitment storage commitment = pending.commitment;
+        commitment.carryCollectedAssets = carryCollectedAssets;
+        commitment.bountyFromFreeAssets = SafeCast.toUint96(pending.executionBountyAssets);
+        commitment.settlementAfterAssets = afterBuckets.settlementBalanceAssets;
+        commitment.freeSettlementAfterAssets = afterBuckets.freeSettlementAssets;
         pending.commitMaxSkewAssets = _currentMaxSkewAssets(0);
     }
 
-    function recordCommitment(
+    function _recordCloseCommitment(
         uint64 orderId,
         CfdEnginePlanTypes.CloseCommitment calldata effects
-    ) external onlyRouter {
-        _recordCommitment(orderId, effects);
-    }
-
-    function _recordCommitment(
-        uint64 orderId,
-        CfdEnginePlanTypes.CloseCommitment memory effects
     ) private {
         StoredPendingIntent storage pending = _pendingIntents[orderId];
         if (pending.account == address(0)) {
             revert OrderLifecycleBook__OrderNotPending(orderId);
         }
-        uint256 gross = effects.carryCollectedAssets + pending.executionBountyAssets;
-        if (gross > pending.bounds.maxGrossAccountDebitAssets) {
-            revert OrderLifecycleBook__CommitmentBoundExceeded(
-                OrderV3Types.ConstraintKind.GrossAccountDebit, gross, pending.bounds.maxGrossAccountDebitAssets
-            );
-        }
-        if (effects.carryCollectedAssets > pending.bounds.maxActionChargeAssets) {
-            revert OrderLifecycleBook__CommitmentBoundExceeded(
-                OrderV3Types.ConstraintKind.ActionCharge,
-                effects.carryCollectedAssets,
-                pending.bounds.maxActionChargeAssets
-            );
-        }
+        _requireCommitmentBounds(pending, effects.carryCollectedAssets);
         if (
             effects.settlementBeforeAssets != effects.settlementAfterAssets + effects.carryCollectedAssets
                 || effects.bountyFromFreeAssets != pending.executionBountyAssets
@@ -655,6 +636,23 @@ contract OrderLifecycleBook is IOrderLifecycleBook {
             settlementAfterAssets: effects.settlementAfterAssets,
             freeSettlementAfterAssets: effects.freeSettlementAfterAssets
         });
+    }
+
+    function _requireCommitmentBounds(
+        StoredPendingIntent storage pending,
+        uint256 carryCollectedAssets
+    ) private view {
+        uint256 gross = carryCollectedAssets + pending.executionBountyAssets;
+        if (gross > pending.bounds.maxGrossAccountDebitAssets) {
+            revert OrderLifecycleBook__CommitmentBoundExceeded(
+                OrderV3Types.ConstraintKind.GrossAccountDebit, gross, pending.bounds.maxGrossAccountDebitAssets
+            );
+        }
+        if (carryCollectedAssets > pending.bounds.maxActionChargeAssets) {
+            revert OrderLifecycleBook__CommitmentBoundExceeded(
+                OrderV3Types.ConstraintKind.ActionCharge, carryCollectedAssets, pending.bounds.maxActionChargeAssets
+            );
+        }
     }
 
     /// @inheritdoc IOrderLifecycleBook

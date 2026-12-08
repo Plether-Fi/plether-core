@@ -64,12 +64,12 @@ submit, then the protocol's fixed execution duration measured from commitment.
 | Field | Meaning | Boundary |
 | --- | --- | --- |
 | `uint64 submitBy` | Latest chain timestamp for fresh commitment | Equality is allowed. |
-| `uint32 executionWindowSeconds` | Fixed duration after successful commitment | Must equal `maxExecutionWindowSeconds` (default 60 seconds; governance maximum one hour). A mismatch reverts. |
+| `uint32 executionWindowSeconds` | Fixed duration after successful commitment | Must equal `maxExecutionWindowSeconds` (contract default 60 seconds; release deployments configure 30 seconds; governance maximum one hour — read `OrderRouter.maxExecutionWindowSeconds()`). A mismatch reverts. |
 | `commitTimestamp` | Timestamp of successful commitment | Recorded by the lifecycle Book. |
 | `executionDeadline` | `commitTimestamp + executionWindowSeconds` | Expiry is strictly after this timestamp; equality remains eligible. |
 
-With the configured lifetime at 60 seconds, a request with `submitBy = 12:02:00` committed at `12:01:30` expires after
-`12:02:30`. The submission cutoff no longer controls a committed order. The configuration name
+With the release lifetime at 30 seconds, a request with `submitBy = 12:02:00` committed at `12:01:30` expires after
+`12:02:00`. The submission cutoff no longer controls a committed order. The configuration name
 `maxExecutionWindowSeconds` is retained, but callers must echo its exact value; the Router does not normalize signed
 bounds. Configuration changes do not rewrite stored timing. FIFO, oracle, MEV, gas and financial checks still apply.
 The execution lifetime is separate from the Oracle's post-commit `orderSettlementWindow`; the signed historical

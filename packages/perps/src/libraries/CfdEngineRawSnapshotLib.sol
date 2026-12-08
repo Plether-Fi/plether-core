@@ -45,7 +45,8 @@ library CfdEngineRawSnapshotLib {
         snap.degradedMode = engine.degradedMode();
         snap.executionFeeBps = engine.executionFeeBps();
         snap.settlementBufferBps = engine.settlementBufferBps();
-        snap.oracleFrozen = engine.isOracleFrozen();
+        // The frozen window lies inside the FAD window, so outside FAD (loaded by loadCore) skip a second calendar run.
+        snap.oracleFrozen = snap.isFadWindow && engine.isOracleFrozen();
         snap.frozenCloseSpreadBps = engine.frozenCloseSpreadBps();
     }
 

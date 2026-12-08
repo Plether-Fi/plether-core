@@ -209,24 +209,36 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     uint256 private _seniorSeedShareFloor;
 
     modifier onlyPauserOrOwner() {
-        if (msg.sender != owner() && msg.sender != pauser) {
-            revert HousePool__UnauthorizedPauser();
-        }
+        _checkPauserOrOwner();
         _;
     }
 
     modifier onlyVault() {
-        if (msg.sender != seniorVault && msg.sender != juniorVault) {
-            revert HousePool__NotAVault();
-        }
+        _checkVault();
         _;
     }
 
     modifier onlySeniorVault() {
+        _checkSeniorVault();
+        _;
+    }
+
+    function _checkPauserOrOwner() private view {
+        if (msg.sender != owner() && msg.sender != pauser) {
+            revert HousePool__UnauthorizedPauser();
+        }
+    }
+
+    function _checkVault() private view {
+        if (msg.sender != seniorVault && msg.sender != juniorVault) {
+            revert HousePool__NotAVault();
+        }
+    }
+
+    function _checkSeniorVault() private view {
         if (msg.sender != seniorVault) {
             revert HousePool__NotSeniorVault();
         }
-        _;
     }
 
     /// @notice Deploys a pool and its dedicated engine-accounting lens with the default pool configuration.
@@ -511,7 +523,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         (
             HousePoolEngineViewTypes.HousePoolInputSnapshot memory accountingSnapshot,
             HousePoolEngineViewTypes.HousePoolStatusSnapshot memory statusSnapshot
-        ) = _getHousePoolSnapshots();
+        ) = (_getEntryInputSnapshot(), _getHousePoolStatusSnapshot());
         if (_entryStatusBlocked(accountingSnapshot, statusSnapshot)) {
             return false;
         }
@@ -535,7 +547,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         (
             HousePoolEngineViewTypes.HousePoolInputSnapshot memory accountingSnapshot,
             HousePoolEngineViewTypes.HousePoolStatusSnapshot memory statusSnapshot
-        ) = _getHousePoolSnapshots();
+        ) = (_getEntryInputSnapshot(), _getHousePoolStatusSnapshot());
         if (_entryStatusBlocked(accountingSnapshot, statusSnapshot)) {
             return false;
         }
@@ -562,7 +574,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         if (poolConfig.maxSeniorExposureAssets == type(uint256).max || poolConfig.maxSeniorShareBps >= 10_000) {
             revert HousePool__SeniorCapacityNotConfigured();
         }
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         if (!_seniorCommitmentsWithinLimits(ctx.pendingState.waterfall)) {
             revert HousePool__ExceedsSeniorDepositCapacity();
         }
@@ -864,7 +876,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             revert HousePool__LpEpochSettlementPaused();
         }
         _requireMinimumTrancheDeposit(amount);
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         _requireSeniorDepositCapacity(amount, ctx.pendingState.waterfall);
         reservedSeniorDepositAssets += amount;
     }
@@ -1474,7 +1486,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         view
         returns (uint256 seniorPrincipalAssets, uint256 juniorPrincipalAssets)
     {
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         seniorPrincipalAssets = ctx.pendingState.waterfall.seniorPrincipal;
         juniorPrincipalAssets = ctx.pendingState.waterfall.juniorPrincipal;
     }
@@ -1483,7 +1495,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     /// @dev Uses the same signed terminal-NAV snapshot that settlement reconciles before accepting assets.
     /// @return True when projected senior principal is below its projected high-water mark
     function isSeniorImpairedAfterPendingDepositReconcile() external view returns (bool) {
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         return ctx.pendingState.waterfall.seniorPrincipal < ctx.pendingState.waterfall.seniorHighWaterMark;
     }
 
@@ -1495,7 +1507,7 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     ///      age. Already-funded claims do not depend on this gate.
     /// @return True when settlement is not held, the engine is not degraded, and any required mark is fresh
     function isWithdrawalLive() external view returns (bool) {
-        return _withdrawalsLive(_getHousePoolInputSnapshot(), _getHousePoolStatusSnapshot());
+        return _withdrawalsLive(_getEntryInputSnapshot(), _getHousePoolStatusSnapshot());
     }
 
     /// @notice Returns the configured annualized senior target coupon rate.
@@ -1526,14 +1538,14 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
     /// @dev Accepted reservations consume capacity. Residual capacity below the ordinary 1-settlement token minimum is reported
     ///      as zero so vault maximum-entry views cannot quote an amount that execution rejects.
     function getSeniorDepositCapacity() public view override returns (uint256) {
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         uint256 capacity = _seniorDepositCapacity(ctx.pendingState.waterfall);
         return capacity >= MIN_TRANCHE_DEPOSIT_ASSETS ? capacity : 0;
     }
 
     /// @notice Returns whether projected protected exposure plus every accepted reservation fits active limits.
     function areSeniorDepositReservationsWithinLimits() public view override returns (bool) {
-        HousePoolContext memory ctx = _buildCurrentHousePoolContext();
+        HousePoolContext memory ctx = _buildEntryHousePoolContext();
         return _seniorCommitmentsWithinLimits(ctx.pendingState.waterfall);
     }
 
@@ -1789,6 +1801,10 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         return _buildHousePoolContext(_getHousePoolInputSnapshot(), _getHousePoolStatusSnapshot());
     }
 
+    function _buildEntryHousePoolContext() internal view returns (HousePoolContext memory ctx) {
+        return _buildHousePoolContext(_getEntryInputSnapshot(), _getHousePoolStatusSnapshot());
+    }
+
     function _previewPendingAccountingState(
         HousePoolAccountingLib.ReconcileSnapshot memory reconcileSnapshot,
         HousePoolPendingPreviewLib.ClaimantPendingBuckets memory settleableClaimantBuckets,
@@ -1999,14 +2015,17 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
             uint256 claimDebit = markValid ? Math.min(pendingClaimantPayoutDebitAssets, maxClaimDebit) : 0;
             claimantBuckets = HousePoolPendingPreviewLib.capClaimantBuckets(claimantBuckets, totalPending - claimDebit);
         }
-        (claimantBuckets.revenueAssets,,) = REDEMPTION_MATH_SIDECAR.capPendingClaimantBuckets(
-            accountingSnapshot.physicalAssets,
-            accountingSnapshot.terminalLpPriceDeltaAssets,
-            reconcileSnapshot.distributable,
-            unassignedAssets,
-            claimantBuckets.recapitalizationAssets,
-            claimantBuckets.revenueAssets
-        );
+        // The sidecar returns min(revenueAssets, backing): zero revenue stays zero, so skip the external call.
+        if (claimantBuckets.revenueAssets != 0) {
+            (claimantBuckets.revenueAssets,,) = REDEMPTION_MATH_SIDECAR.capPendingClaimantBuckets(
+                accountingSnapshot.physicalAssets,
+                accountingSnapshot.terminalLpPriceDeltaAssets,
+                reconcileSnapshot.distributable,
+                unassignedAssets,
+                claimantBuckets.recapitalizationAssets,
+                claimantBuckets.revenueAssets
+            );
+        }
         freshAssets = Math.min(freshlyQueuedClaimantAssets, _pendingClaimantBucketAssets(claimantBuckets));
         settleableClaimantBuckets = HousePoolPendingPreviewLib.settleableClaimantBuckets(
             claimantBuckets, distributableToClaims, seniorPrincipal + juniorPrincipal, freshAssets
@@ -2044,6 +2063,15 @@ contract HousePool is IHousePool, IPerpsLPActions, Ownable2Step, Pausable, Reent
         returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot)
     {
         return ENGINE_PROTOCOL_LENS.getHousePoolInputSnapshot(poolConfig.markStalenessLimit);
+    }
+
+    /// @dev Deposit and status paths never build a withdrawal snapshot, so they skip the pending-open supplement.
+    function _getEntryInputSnapshot()
+        internal
+        view
+        returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot)
+    {
+        return ENGINE_PROTOCOL_LENS.getHousePoolInputSnapshotFor(poolConfig.markStalenessLimit, false);
     }
 
     function _getHousePoolStatusSnapshot()

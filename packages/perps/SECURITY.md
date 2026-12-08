@@ -816,11 +816,11 @@ An opening order must also cover its own fees, VPI charge, liquidation reserve, 
 and pinned equity/leverage bounds from its remaining committed margin alone. Existing position pledge, trader claims,
 and free settlement cannot make that independent check pass. An increase in the VPI rebate reserve draws first on
 the order's available net rebate, then on its new pledge. Moving unrelated free settlement therefore leaves that
-allocation unchanged. Commitment and execution use the same funding calculation. Admission uses the stored reference
-mark, exact execution fee, and any VPI computed by the live planner.
-If the planner stops before quoting VPI (for example, while an opposing position awaits a queued close), admission
-checks the fee and own-margin requirements with zero VPI; execution must check the full live VPI at its pinned Pyth
-price. Admission is therefore a necessary funding check, not a guarantee of future execution.
+allocation unchanged. Commitment and execution use the same funding calculation. Admission uses the stored reference mark, exact execution fee, and live VPI computed by the planner; queued
+opposing flips behind a pending close are rejected at commit (`MUST_CLOSE_OPPOSING`), and when
+`minOpenSlippageToleranceBps` is nonzero, open admission also evaluates `[lowPrice, highPrice]` (including concave
+negative-VPI interior peaks) at both live state and the worst-case pending-queue shift. Admission is therefore a
+necessary funding and band check, not a guarantee of future execution across arbitrary external state changes.
 
 `currentExecutionConfigHash()` binds the schema and chain; lifecycle Book, Router, Engine, Clearinghouse, HousePool,
 execution sidecar, evaluator, and Oracle; both admin identities and monotonic active versions; the Engine planner and
@@ -839,7 +839,9 @@ receipts authenticate the original submission limit, execution duration, commitm
 be used as a compatibility signal.
 
 Execution deadline equality passes. Expiry begins only when `block.timestamp > executionDeadline`. Fresh commitment
-requires `block.timestamp <= submitBy` and `executionWindowSeconds == maxExecutionWindowSeconds` (default 60 seconds).
+requires `block.timestamp <= submitBy` and `executionWindowSeconds == maxExecutionWindowSeconds` (contract default
+60 seconds; Arbitrum Sepolia and Arbitrum One releases configure 30 seconds — integrators must read
+`OrderRouter.maxExecutionWindowSeconds()`).
 The existing configuration name is retained, but it specifies the fixed lifetime rather than a caller-selectable
 maximum. A mismatch reverts; the Router does not normalize the request's signed bounds. `submitBy` controls admission
 only and cannot shorten a committed order's lifetime.
@@ -901,8 +903,9 @@ LP actions intentionally stay live across that split:
 - `FAD` alone keeps ordinary LP pricing,
 - `oracle frozen` keeps eligible synchronized redemption settlement live. Ordinary entry and exit remain
   asynchronous: a request does not lock a price, rate, or fee. Funded redemptions apply the then-active surcharge
-  (default `25 bps` Senior, `75 bps` Junior), retain it in the same tranche for incumbents, and place only net assets into
-  claim escrow. Deposit activation is deferred until the live symmetric-NAV entry gate passes; withdrawal funding is
+  (default `25 bps` Senior, `75 bps` Junior) and place only net assets into claim escrow. Junior fees stay in Junior.
+  Senior fees first restore any Senior impairment up to HWM, and the rest goes to Junior (or `unassignedAssets` when
+  Junior share supply is zero). Deposit activation is deferred until the live symmetric-NAV entry gate passes; withdrawal funding is
   not blocked merely because entries are deferred.
 
 Voluntary close pricing follows the same regime boundary but is separate from LP entry/exit fees:
@@ -1231,10 +1234,10 @@ critical. Projected deposit deferrals combine the tranche-neutral
 pending claimants remain visible even when an epoch's queued assets are zero. The Lens does not confirm either
 tranche's activation while matured Senior funding can still change principal/HWM rounding. Junior funding protects
 accepted Senior reservations and cannot displace their activation. HousePool rechecks the exact gates after redemption funding.
-Senior HWM scales with net principal removed, so healthy withdrawals cannot create impairment through virtual-offset
-pricing or retained fees. For an impaired withdrawal that leaves positive Senior principal, HWM removal is also
+Senior HWM scales with gross principal removed, so healthy withdrawals cannot create impairment through virtual-offset
+pricing. For an impaired withdrawal that leaves positive Senior principal, HWM removal is also
 capped by the funded shares' fraction of the phase's real pre-burn share supply. This preserves remaining holders'
-share-proportional recovery floor; conservative rounding and the net-principal bound may retain more protection.
+share-proportional recovery floor; conservative rounding and the gross-principal bound may retain more protection.
 Zero funding preserves HWM, while funding all principal clears it even if shares remain. The view does not quote
 new-request capacity. The facade constructor rejects a Router whose immutable settlement pool differs from
 `Engine.pool()` and deploys a code-size sidecar whose diagnostic builders accept only the constructor-bound

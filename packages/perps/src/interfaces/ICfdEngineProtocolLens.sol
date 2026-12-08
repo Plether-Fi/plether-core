@@ -35,6 +35,14 @@ interface ICfdEngineProtocolLens {
         uint256 markStalenessLimit
     ) external view returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot);
 
+    /// @notice Builds the HousePool accounting snapshot, optionally omitting the pending-open withdrawal supplement.
+    /// @dev When `includeWithdrawalSupplement` is false, `supplementalReservedAssets` is zero because only withdrawal
+    ///      snapshots read it.
+    function getHousePoolInputSnapshotFor(
+        uint256 markStalenessLimit,
+        bool includeWithdrawalSupplement
+    ) external view returns (HousePoolEngineViewTypes.HousePoolInputSnapshot memory snapshot);
+
     /// @notice Returns physical pool cash after current withdrawal reserves and a caller-supplied pool reservation.
     /// @dev Used during engine settlement; excludes refundable positive VPI and does not include receivable backing.
     function getSettlementFreeAssets(

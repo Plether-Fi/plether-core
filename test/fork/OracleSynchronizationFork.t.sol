@@ -89,8 +89,9 @@ contract OracleSynchronizationForkTest is BasePerpTest {
         vm.deal(address(this), 10 ether + 4 * fee);
         vm.warp(executionTime);
         uint256 beforeParse = vm.snapshotState();
+        uint256 minDelay = pletherOracle.minOrderSettlementDelay();
         PythStructs.PriceFeed[] memory parsed = IPyth(realPyth).parsePriceFeedUpdatesUnique{value: fee}(
-            data, ids, commitTime + 1, uint64(commitTime + pletherOracle.orderSettlementWindow())
+            data, ids, uint64(commitTime + minDelay), uint64(commitTime + pletherOracle.orderSettlementWindow())
         );
         uint256[] memory recorded = vm.parseJsonUintArray(fixture, ".publishTimes");
         uint256[] memory previous = vm.parseJsonUintArray(fixture, ".previousPublishTimes");
@@ -98,8 +99,8 @@ contract OracleSynchronizationForkTest is BasePerpTest {
         for (uint256 i; i < ids.length; ++i) {
             assertEq(parsed[i].id, ids[i]);
             assertEq(parsed[i].price.publishTime, recorded[i]);
-            assertLe(previous[i], commitTime);
-            assertGt(recorded[i], commitTime);
+            assertLt(previous[i], commitTime + minDelay);
+            assertGe(recorded[i], commitTime + minDelay);
             assertLe(recorded[i], executionTime);
             if (recorded[i] < minimum) {
                 minimum = recorded[i];
@@ -163,8 +164,9 @@ contract OracleSynchronizationForkTest is BasePerpTest {
         // Asking for an absent component has the same Pyth error as an out-of-range update.
         bytes32[] memory missingIds = new bytes32[](1);
         missingIds[0] = bytes32(uint256(type(uint256).max));
+        uint64 minPublishTime = uint64(commitTime + pletherOracle.minOrderSettlementDelay());
         vm.expectRevert(bytes4(keccak256("PriceFeedNotFoundWithinRange()")));
-        IPyth(realPyth).parsePriceFeedUpdatesUnique{value: fee}(data, missingIds, commitTime + 1, executionTime);
+        IPyth(realPyth).parsePriceFeedUpdatesUnique{value: fee}(data, missingIds, minPublishTime, executionTime);
 
         uint64[] memory published = abi.decode(vm.parseJson(fixture, ".publishTimes"), (uint64[]));
         uint64 afterUpdates;
@@ -194,8 +196,9 @@ contract OracleSynchronizationForkTest is BasePerpTest {
         vm.warp(executionTime);
         bytes[] memory corrupted = data;
         corrupted[0][corrupted[0].length - 1] ^= bytes1(uint8(1));
+        uint64 minPublishTime = uint64(commitTime + pletherOracle.minOrderSettlementDelay());
         (bool parsed, bytes memory reason) = realPyth.call{value: fee}(
-            abi.encodeCall(IPyth.parsePriceFeedUpdatesUnique, (corrupted, ids, commitTime + 1, executionTime))
+            abi.encodeCall(IPyth.parsePriceFeedUpdatesUnique, (corrupted, ids, minPublishTime, executionTime))
         );
         assertFalse(parsed, "the real Pyth parser must reject the corrupted proof");
         assertGe(reason.length, 4);

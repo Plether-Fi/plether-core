@@ -987,11 +987,6 @@ library CfdEnginePlanLib {
             delta.posMarginAfter += delta.pricePayoutAssets;
         }
 
-        if (remainingSize > 0 && !_postCloseHealthy(snap, delta, cs)) {
-            delta.revertCode = CfdEnginePlanTypes.CloseRevertCode.PARTIAL_CLOSE_UNHEALTHY;
-            return delta;
-        }
-
         delta.totalMarginAfterClose = delta.totalMarginBefore
             + (delta.posMarginAfter > pos.margin ? delta.posMarginAfter - pos.margin : 0)
             - (pos.margin > delta.posMarginAfter ? pos.margin - delta.posMarginAfter : 0);
@@ -1187,30 +1182,6 @@ library CfdEnginePlanLib {
         delta.actionProtocolFeeCreditedAssets = Math.saturatingSub(delta.executionFeeAssets, nonClawbackWithheldAssets);
     }
 
-    function _postCloseHealthy(
-        CfdEnginePlanTypes.RawSnapshot memory snap,
-        CfdEnginePlanTypes.CloseDelta memory delta,
-        CloseAccountingLib.CloseState memory cs
-    ) private pure returns (bool) {
-        CfdTypes.Position memory remaining;
-        remaining.side = snap.position.side;
-        remaining.size = cs.remainingSize;
-        uint256 claims =
-            delta.existingTraderClaimRemainingAssets + (delta.pricePayoutCreatesClaim ? delta.pricePayoutAssets : 0);
-        uint256 bps = snap.isFadWindow ? snap.riskParams.fadMarginBps : snap.riskParams.maintMarginBps;
-        PositionRiskAccountingLib.PositionRiskState memory risk = PositionRiskAccountingLib.buildExactPriceRiskState(
-            remaining,
-            cs.remainingEntryCostAssetAtoms,
-            delta.price,
-            snap.capPrice,
-            delta.posMarginAfter - snap.protectedPositionMarginAssets + claims,
-            bps
-        );
-        return !risk.liquidatable
-            && uint256(risk.equityAssets)
-                >= _requiredPartialCloseEquity(snap, delta, cs.remainingSize, risk.maintenanceMarginAssets);
-    }
-
     /// @dev Claim-funded losses must not release the residual's pre-close equity ratio. At the same price,
     ///      notional scales with size; round up so a fractional equity atom stays pledged. The snapshot is post-carry.
     function _requiredPartialCloseEquity(
@@ -1339,9 +1310,6 @@ library CfdEnginePlanLib {
         }
         uint256 requiredEquityAssets =
             _requiredPartialCloseEquity(snap, delta, cs.remainingSize, risk.maintenanceMarginAssets);
-        if (uint256(risk.equityAssets) < requiredEquityAssets) {
-            return false;
-        }
         uint256 headroom = uint256(risk.equityAssets) - requiredEquityAssets;
         if (delta.unlockMarginAssets > headroom) {
             delta.unlockMarginAssets = headroom;

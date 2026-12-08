@@ -101,7 +101,8 @@ Fresh requests require:
 
 Committed orders enter a global first-in, first-out (FIFO) queue and cannot be cancelled. `submitBy` limits when a
 fresh commitment may occur; the execution deadline is the actual commitment time plus `executionWindowSeconds`.
-The execution duration is fixed by protocol configuration (default 60 seconds); callers must echo it exactly, and a
+The execution duration is fixed by protocol configuration (contract default 60 seconds; release deployments configure
+30 seconds — read `OrderRouter.maxExecutionWindowSeconds()`); callers must echo it exactly, and a
 mismatch reverts rather than being normalized. `submitBy` cannot shorten that lifetime. Configuration changes do not
 rewrite stored timing, and exact replays retain their original timing. Passing a deadline does not remove the order
 until a cleanup or execution call records its terminal outcome.

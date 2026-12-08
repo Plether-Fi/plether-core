@@ -118,6 +118,7 @@ contract OracleSynchronizationGasTest is OracleSynchronizationTestBase {
         uint64 open = _commit(ALICE, 0);
         _advance(commit + 1);
         router.executeOrder{value: 2 * FEE}(open, _payload(commit + 1, commit));
+        vm.mockCall(address(engine), abi.encodeWithSignature("isFadWindow()"), abi.encode(true));
         vm.mockCall(address(engine), abi.encodeWithSignature("isOracleFrozen()"), abi.encode(true));
         vm.prank(ALICE);
         uint64 close = router.commitOrder(CfdTypes.Side.LONG, 10_000e18, 0, 0, true);
@@ -143,6 +144,7 @@ contract OracleSynchronizationGasTest is OracleSynchronizationTestBase {
         engine.updateMarkPrice(1e8, uint64(block.timestamp));
         uint64 commit = uint64(block.timestamp);
         _advance(commit + 1);
+        vm.mockCall(address(engine), abi.encodeWithSignature("isFadWindow()"), abi.encode(true));
         vm.mockCall(address(engine), abi.encodeWithSignature("isOracleFrozen()"), abi.encode(true));
         bytes[] memory data = _payload(commit + 1, commit);
         assertEq(pletherOracle.getOrderExecutionFee(data), 0);
