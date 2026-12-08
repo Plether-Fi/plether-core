@@ -17,10 +17,11 @@ interface IKernelECDSARoot {
 
 }
 
-/// @notice Deploys a paused paymaster using the reviewed Kernel profile evidence for Arbitrum Sepolia.
+/// @notice Deploys a paused paymaster using the reviewed Kernel profile evidence for Arbitrum One or Arbitrum Sepolia.
 /// @dev The sample Kernel must be deployed through its real factory and verified by the qualification run first.
 contract DeployPletherKernelVerifyingPaymaster is Script {
 
+    uint256 internal constant ARBITRUM_ONE_CHAIN_ID = 42_161;
     uint256 internal constant ARBITRUM_SEPOLIA_CHAIN_ID = 421_614;
     address internal constant ENTRY_POINT_V09 = 0x433709009B8330FDa32311DF1C2AFA402eD8D009;
     bytes32 internal constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
@@ -42,7 +43,7 @@ contract DeployPletherKernelVerifyingPaymaster is Script {
     error OwnerMatchesSponsorSigner(address account);
 
     function run() external returns (PletherKernelVerifyingPaymaster paymaster) {
-        if (block.chainid != ARBITRUM_SEPOLIA_CHAIN_ID) {
+        if (block.chainid != ARBITRUM_SEPOLIA_CHAIN_ID && block.chainid != ARBITRUM_ONE_CHAIN_ID) {
             revert UnsupportedDeploymentChain(block.chainid);
         }
         Profile memory profile = _readProfile();

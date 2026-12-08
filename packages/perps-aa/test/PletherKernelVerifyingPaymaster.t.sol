@@ -297,10 +297,16 @@ contract PletherKernelVerifyingPaymasterTest is Test {
         _validate(op);
     }
 
-    function testConstructorRejectsMainnetAndWrongFactoryImplementation() public {
-        vm.chainId(42_161);
-        vm.expectRevert(abi.encodeWithSelector(PletherKernelVerifyingPaymaster.UnsupportedChain.selector, 42_161));
+    function testConstructorSupportsArbitrumOneAndRejectsUnsupportedChainAndWrongFactoryImplementation() public {
+        vm.chainId(1);
+        vm.expectRevert(abi.encodeWithSelector(PletherKernelVerifyingPaymaster.UnsupportedChain.selector, 1));
         _deploy();
+
+        vm.chainId(42_161);
+        PletherKernelVerifyingPaymaster mainnetPaymaster = _deploy();
+        assertTrue(mainnetPaymaster.paused());
+        assertEq(address(mainnetPaymaster.entryPoint()), entryPoint);
+        assertEq(mainnetPaymaster.sponsorSigner(), signer);
 
         vm.chainId(421_614);
         address otherImplementation = rootValidator;

@@ -76,11 +76,11 @@ interface IKernelV4FactoryProfile {
 }
 
 /// @title PletherKernelVerifyingPaymaster
-/// @notice ERC-4337 v0.9 gas sponsorship for the Kernel v4 ECDSA-root UUPS profile on Arbitrum Sepolia.
+/// @notice ERC-4337 v0.9 gas sponsorship for the Kernel v4 ECDSA-root UUPS profile on Arbitrum One and Arbitrum Sepolia.
 /// @dev The policy service verifies the live account implementation, root and owner, decodes the inner calls, and
 ///      reserves the gas budget before signing. The proxy runtime hash alone cannot prove its current implementation.
-///      The upgradeable account profile is for bounded testnet use. This contract preserves the Plether v1 sponsorship
-///      envelope. The sponsor signature is part of paymasterData and is included in the owner's UserOperation hash.
+///      This contract preserves the Plether v1 sponsorship envelope. The sponsor signature is part of paymasterData
+///      and is included in the owner's UserOperation hash.
 contract PletherKernelVerifyingPaymaster is IPaymaster, Ownable2Step, Pausable, EIP712 {
 
     uint256 public constant PAYMASTER_HEADER_LENGTH = 52;
@@ -94,6 +94,7 @@ contract PletherKernelVerifyingPaymaster is IPaymaster, Ownable2Step, Pausable, 
         + POLICY_ID_LENGTH + ACCOUNT_CODE_HASH_LENGTH + SIGNATURE_LENGTH;
     uint256 public constant PAYMASTER_AND_DATA_LENGTH = PAYMASTER_HEADER_LENGTH + PAYMASTER_DATA_LENGTH;
     uint48 public constant MAX_VALIDITY_WINDOW = 10 minutes;
+    uint256 internal constant ARBITRUM_ONE_CHAIN_ID = 42_161;
     uint256 internal constant ARBITRUM_SEPOLIA_CHAIN_ID = 421_614;
     uint256 internal constant VALIDATOR_MODULE_TYPE = 1;
     uint256 internal constant FACTORY_CALL_LENGTH = 356;
@@ -184,7 +185,7 @@ contract PletherKernelVerifyingPaymaster is IPaymaster, Ownable2Step, Pausable, 
         address accountImplementation_,
         address rootValidator_
     ) Ownable(owner_) EIP712("PletherVerifyingPaymaster", "1") {
-        if (block.chainid != ARBITRUM_SEPOLIA_CHAIN_ID) {
+        if (block.chainid != ARBITRUM_SEPOLIA_CHAIN_ID && block.chainid != ARBITRUM_ONE_CHAIN_ID) {
             revert UnsupportedChain(block.chainid);
         }
         if (!_supportsEntryPointV09(entryPoint_)) {
