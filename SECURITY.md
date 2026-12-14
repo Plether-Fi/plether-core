@@ -664,6 +664,32 @@ contact@plether.com
 
 ## Audit Status
 
+### Immunefi Mitigation Review — Perps (November–December 2026)
+
+**Auditors:** Immunefi (`deltabear`, `McLovin`)
+**Review period:** November 30 – December 6, 2026 (fix period: December 7–9, 2026)
+**Report date:** December 11, 2026
+**Audited commit:** [`d5ef9725f72f5e131272da27004266d8a3d51e50`](https://github.com/Plether-Fi/plether-core/commit/d5ef9725f72f5e131272da27004266d8a3d51e50) (release `v2.1.0`)
+**Fix commit:** [`a30cd8a405adf67abb0208b60bc10217edac2d4a`](https://github.com/Plether-Fi/plether-core/commit/a30cd8a405adf67abb0208b60bc10217edac2d4a) (PRs `#176`, `#179`; plus PR `#187` for insights)
+**Report:** [`audits/plether-immunefi-mitigation-review-report-2026-12-11.pdf`](audits/plether-immunefi-mitigation-review-report-2026-12-11.pdf)
+
+**Scope:** Mitigation review of all 35 fix PRs addressing the [Immunefi Audit Competition Report (November 2–16, 2026)](audits/plether-immunefi-audit-competition-report-2026-11-16.pdf) in `packages/perps`. See [`packages/perps/SECURITY.md#audit-evidence`](packages/perps/SECURITY.md#audit-evidence) for Perps-specific security assumptions and accepted risks.
+
+**Findings:**
+
+| Severity | Count | Fixed | Acknowledged |
+|----------|-------|-------|--------------|
+| Critical | 2 | 2 | 0 |
+| High | 0 | 0 | 0 |
+| Medium | 1 | 1 | 0 |
+| Low | 1 | 0 | 1 |
+| Insight | 18 | 16 | 2 |
+| **Total** | **22** | **19** | **3** |
+
+### Immunefi Audit Competition — Perps (November 2026)
+
+- [Immunefi audit competition report — November 2–16, 2026](audits/plether-immunefi-audit-competition-report-2026-11-16.pdf) (`packages/perps`, audited commit [`a82d4fef`](https://github.com/Plether-Fi/plether-core/commit/a82d4fefb02768e5b3bddcc97dee371eee24fea8))
+
 ### AI Audit and Scan Reports (October 2026)
 
 - [AI audit report — October 26, 2026](audits/plether-ai-audit-report-2026-10-26.pdf)
@@ -755,6 +781,7 @@ contact@plether.com
 
 | Date | Change |
 |------|--------|
+| 2026-12-14 | Added Immunefi mitigation review report (Dec 11, 2026) and Perps Immunefi audit competition report links |
 | 2026-10-26 | Added links to the October AI audit report and scan findings |
 | 2026-05-21 | Added collaborative audit results for InvarCoin, OracleLib, and StakedToken (9 findings: 1 high, 2 medium, 6 low/info; 5 resolved, 4 acknowledged, 0 unaddressed); updated coverage gaps |
 | 2026-03-17 | Added InvarCoin security documentation: trust assumptions (Curve twocrypto, gauge, CRV minter, L2 sequencer), invariants, dual pricing model, buffer management, gauge integration, protected reward tokens, donation resistance, emergency procedures; updated owner capabilities, permissionless operations, and timelock list; added to coverage gaps |

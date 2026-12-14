@@ -182,6 +182,7 @@ Security assumptions are product-specific:
 - [Perps security model and review guide](packages/perps/SECURITY.md)
 - [Perps emergency response and circuit breakers](packages/perps/EMERGENCY_RESPONSE_GUIDE.md)
 - [Perps gas sponsorship security model](packages/perps-aa/SECURITY.md)
+- [Audit reports](audits/)
 
 Some components have undergone external security review, but audit coverage is partial and release-specific. Review the
 security model, audit reports, deployment parameters, and exact bytecode before production use.
