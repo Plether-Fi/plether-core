@@ -1704,7 +1704,8 @@ indexer bindings. The deployment scripts do not migrate old protection or order-
   holding a large matured Junior redemption who beats the order keeper during the brief unsettled top-of-hour window
   could raise VPI enough to fail a razor-thin-margin open (`INSUFFICIENT_INITIAL_MARGIN`) for the execution bounty.
   The protocol accepts this narrow, capital-intensive residual rather than decoupling VPI pricing depth from live pool
-  solvency depth across the planner and engine.
+  solvency depth across the planner and engine (Immunefi mitigation review `IMM-LOW-01`,
+  [Immunefi mitigation review report](../../audits/plether-immunefi-mitigation-review-report-2026-12-11.pdf)).
 
 ## Emergency Procedures
 
@@ -1790,16 +1791,22 @@ If yield overlays are desired, they should sit above the base protocol as opt-in
 
 ## Audit evidence
 
-Checked-in historical reports:
+Checked-in reports:
 
 - [SC Audit Studio pre-audit report](../../audits/plether-pre-audit-report.pdf)
 - [Collaborative audit report, May 12, 2026](../../audits/plether-collaborative-audit-report-2026-05-12.pdf)
 - [Cecuro AI audit report, October 26, 2026](../../audits/plether-ai-audit-report-2026-10-26.pdf)
 - [Immunefi audit competition report, November 2–16, 2026](../../audits/plether-immunefi-audit-competition-report-2026-11-16.pdf)
+- [Immunefi mitigation review report, November 30 – December 6, 2026 (published December 11, 2026)](../../audits/plether-immunefi-mitigation-review-report-2026-12-11.pdf) —
+  auditors `deltabear` and `McLovin`; mitigation review of all 35 competition fix PRs at commit
+  [`d5ef9725`](https://github.com/Plether-Fi/plether-core/commit/d5ef9725f72f5e131272da27004266d8a3d51e50) (`v2.1.0`),
+  finding 4 new bugs (2 Critical, 1 Medium fixed in [`a30cd8a4`](https://github.com/Plether-Fi/plether-core/commit/a30cd8a405adf67abb0208b60bc10217edac2d4a)
+  via PRs `#176` and `#179`; 1 Low acknowledged as `IMM-LOW-01`) and 18 insights (16 fixed in PR `#187`; 2 acknowledged).
 
-Each report applies to its stated scope and reviewed revision. Subsequent changes to order execution, accounting,
-LP settlement, and deployment wiring require review against the exact release commit. These reports and historical
-Sepolia artifacts do not establish that the current immutable stack is audited, deployed, or production-ready.
+Each report applies strictly to its stated scope and reviewed revision. Subsequent changes to order execution,
+accounting, LP settlement, and deployment wiring—as well as out-of-scope components such as `perps-aa` paymaster
+contracts—require review against the exact release commit, and no audit guarantees that smart contracts are free from
+defects.
 
 Historical finding dispositions and command results remain in Git and the associated pull requests. For current
 executable coverage and its limitations, use [the test map](test/perps/TEST_MAP.md). No document in this directory
