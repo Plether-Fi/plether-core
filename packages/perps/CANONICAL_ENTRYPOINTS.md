@@ -253,6 +253,25 @@ funding are coordinated by the Lens-selected cached or atomic keeper route; the 
 the Router. Treat bootstrap,
 seed-lifecycle, and other tranche setup mechanics as admin/setup concerns rather than the standard LP surface.
 
+### Indexing deposit claims
+
+For each `TrancheVault`, count one deposit claim per
+`AsyncDepositSharesClaimed(controller, receiver, epochId, assets, shares)` log. The vault also emits
+`Deposit` and `DepositSharesClaimed` for the same claim. The first address in `Deposit` is the controller,
+even when an operator submits the claim. Keep zero-share acknowledgements.
+
+- Identify each log by chain, block hash and log index. Roll back logs from orphaned blocks.
+- Group claimed assets and shares by chain, emitting vault, controller and `epochId` (the deposit request ID).
+  One request can have several partial claims.
+
+For example, an operator can batch two `claimDeposit` calls for the same controller, taking 30 USDG from
+a newer epoch and then 30 USDG from an older one. If both return the same shares, the two `Deposit` logs
+have identical topics and data. Use the `epochId` on each async event. Neither the amounts nor the current
+queue head identify which request was claimed first.
+
+Track `requestRedeemFromClaimableDeposit` separately. Its `ClaimableDepositRedeemRequest` links the deposit
+and redemption request IDs without delivering shares to the controller's wallet.
+
 ## Keepers
 
 - Order execution: `OrderRouter.executeOrder(uint64 orderId,bytes[])`; execution follows global FIFO.
