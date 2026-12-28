@@ -255,10 +255,14 @@ seed-lifecycle, and other tranche setup mechanics as admin/setup concerns rather
 
 ### Indexing deposit claims
 
-For each `TrancheVault`, count one deposit claim per
-`AsyncDepositSharesClaimed(controller, receiver, epochId, assets, shares)` log. The vault also emits
-`Deposit` and `DepositSharesClaimed` for the same claim. The first address in `Deposit` is the controller,
-even when an operator submits the claim. Keep zero-share acknowledgements.
+Choose one event per vault for the claim history. Both identify the deposit request by its indexed `epochId`.
+
+- For totals by controller and epoch, use `DepositSharesClaimed(controller, epochId, assets, shares)`.
+- For a history that includes the receiver, use `AsyncDepositSharesClaimed(controller, receiver, epochId, assets, shares)`.
+
+Each claim emits both events and an ERC-4626 `Deposit`. Count the chosen event once per occurrence,
+including zero-share acknowledgements. Filter by the emitting vault and event signature. Read the indexed
+fields from that log directly, without pairing it with a neighboring `Deposit`.
 
 - Identify each log by chain, block hash and block-wide log index. Ignore repeat delivery of the same log.
   Roll back orphaned logs before applying their replacements.
@@ -269,9 +273,9 @@ For example, start with two requests of 100 USDG each. An approved operator call
 for 30 USDG each, selecting the newer, older, then newer request. The newer request has 60 USDG claimed and
 40 USDG left. The older request has 30 USDG claimed and 70 USDG left.
 
-All three `Deposit` logs can have identical topics and data. Use the `epochId` from each async log.
-`deposit` uses the queue head, but `claimDeposit` selects a request explicitly. If only `Deposit` logs are
-available, leave the request ID unknown.
+All three `Deposit` logs can have identical topics and data. Their first address is the controller,
+even when an operator submits the claim. `deposit` uses the queue head, but `claimDeposit` selects a
+request explicitly. If only `Deposit` logs are available, leave the request ID unknown.
 
 Track `requestRedeemFromClaimableDeposit` separately. Its `ClaimableDepositRedeemRequest` links the deposit
 and redemption request IDs without delivering shares to the controller's wallet.
